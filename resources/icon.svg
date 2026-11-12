@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#173a44"/>
+      <stop offset="1" stop-color="#091a20"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.48" r="0.5">
+      <stop offset="0" stop-color="#ffd98a" stop-opacity=".62"/>
+      <stop offset=".42" stop-color="#e8a94f" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#e8a94f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lamp" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9cc9cd"/>
+      <stop offset=".52" stop-color="#5d8f98"/>
+      <stop offset="1" stop-color="#3d6871"/>
+    </linearGradient>
+    <radialGradient id="flame" cx="0.5" cy="0.62" r="0.55">
+      <stop offset="0" stop-color="#fff6cf"/>
+      <stop offset=".45" stop-color="#ffd98a"/>
+      <stop offset="1" stop-color="#e8a94f"/>
+    </radialGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fbf5e8"/>
+      <stop offset="1" stop-color="#e7d9be"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="62" y="62" width="900" height="900" rx="205" fill="url(#bg)"/>
+  <rect x="62" y="62" width="900" height="900" rx="205" fill="none" stroke="#2e5a63" stroke-width="4"/>
+  <circle cx="512" cy="452" r="370" fill="url(#glow)"/>
+
+  <path d="M512 169v65" stroke="#e8c07a" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="512" cy="150" r="19" fill="none" stroke="#e8c07a" stroke-width="10"/>
+  <rect x="420" y="234" width="184" height="48" rx="24" fill="#e8c07a"/>
+
+  <path d="M396 282h232l-26 294a90 90 0 0 1-180 0z" fill="url(#lamp)"/>
+  <path d="M466 304v250M512 298v262M558 304v250" stroke="#a9d2d5" stroke-width="7" opacity=".3"/>
+  <ellipse cx="512" cy="430" rx="66" ry="94" fill="#0e252b" opacity=".6"/>
+  <path d="M512 368c27 44 48 74 48 101a48 48 0 0 1-96 0c0-27 21-57 48-101z" fill="url(#flame)"/>
+  <path d="M512 416c12 21 22 36 22 51a22 22 0 0 1-44 0c0-15 10-30 22-51z" fill="#fff8dd" opacity=".9"/>
+
+  <rect x="420" y="576" width="184" height="42" rx="21" fill="#e8c07a"/>
+  <path d="M512 618v28" stroke="#e8c07a" stroke-width="12" stroke-linecap="round"/>
+
+  <path d="M176 724q184-66 336 18v154q-152-84-336-18z" fill="url(#paper)"/>
+  <path d="M848 724q-184-66-336 18v154q152-84 336-18z" fill="url(#paper)"/>
+  <path d="M512 742v154" stroke="#bfae90" stroke-width="10"/>
+  <path d="M232 754q82-20 164 12M232 796q82-20 164 12M628 766q82-32 164-12M628 808q82-32 164-12"
+        fill="none" stroke="#c9b79a" stroke-width="6" stroke-linecap="round" opacity=".65"/>
+  <path d="M176 906q184 66 336 0v0q152 66 336 0" fill="none" stroke="#0b2026" stroke-width="8" opacity=".35"/>
+</svg>

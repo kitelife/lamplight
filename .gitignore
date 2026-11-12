@@ -1,0 +1,7 @@
+.gocache/
+.test/
+dist/
+.DS_Store
+build/
+.mygo/
+node_modules/

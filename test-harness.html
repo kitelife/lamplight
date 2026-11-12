@@ -1,0 +1,108 @@
+<!doctype html>
+<!--
+  Test harness: runs the real app code with a stubbed window.mygo runtime,
+  so isMyGo() is true and the app takes its real path (Settings/Docs/LLM via
+  call + Channel), without the native bridge. For automated E2E only: this
+  file is not part of the app.
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>lamplight harness</title>
+    <script>
+      (() => {
+        "use strict";
+        const ARTICLE = `<!doctype html>
+<html>
+<head><title>Harness Article</title></head>
+<body>
+<h1>Harness Article</h1>
+<p>The attention mechanism allows a model to focus on the relevant parts of the input when producing each element of the output.</p>
+<p id="target">Self-attention, also known as intra-attention, relates different positions of the same sequence to build a representation of that sequence.</p>
+</body>
+</html>`;
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+        function makeChannel(onmessage) {
+          const ch = {
+            onmessage: onmessage || null,
+            onclose: null,
+            closed: false,
+            close() {
+              if (this.closed) return;
+              this.closed = true;
+              if (this.onclose) this.onclose();
+            },
+            [Symbol.asyncIterator]() {
+              return { next: async () => ({ value: undefined, done: true }) };
+            },
+            toJSON() {
+              return 0;
+            },
+          };
+          return ch;
+        }
+
+        async function call(method, ...args) {
+          await sleep(50);
+          switch (method) {
+            case "Settings.Get":
+              return {
+                providers: [{ name: "Stub Provider", baseUrl: "stub://llm", token: "stub-token", model: "stub-model" }],
+                activeIndex: 0,
+              };
+            case "Settings.Save":
+              return;
+            case "Docs.Fetch": {
+              const url = args[0];
+              return { url, html: ARTICLE, title: "Harness Article" };
+            }
+            case "LLM.Translate":
+            case "LLM.Ask": {
+              const ch = args.find((a) => a && typeof a === "object" && "onmessage" in a);
+              const words = "你好 ， 世界 。".split(" ");
+              for (const w of words) {
+                await sleep(50);
+                if (ch && ch.onmessage) ch.onmessage(w);
+              }
+              return;
+            }
+            default:
+              throw new Error("stub: unknown method " + method);
+          }
+        }
+
+        const off = () => () => {};
+        Object.defineProperty(window, "mygo", {
+          value: {
+            call,
+            channel: makeChannel,
+            on: off,
+            once: off,
+            platform: "darwin",
+            windowId: 1,
+            version: "stub",
+            get locale() {
+              return "zh-CN";
+            },
+            get dir() {
+              return "ltr";
+            },
+            get preferences() {
+              return { accent: null, reduceMotion: false, reduceTransparency: false, highContrast: false, textScale: 1 };
+            },
+            get windowActive() {
+              return true;
+            },
+            window: {},
+          },
+          enumerable: true,
+        });
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

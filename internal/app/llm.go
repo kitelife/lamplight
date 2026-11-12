@@ -1,0 +1,439 @@
+package app
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
+)
+
+// LLM answers through an Anthropic-compatible message API or, when the
+// logoscode engine is selected, the local logoscode CLI.
+type LLM struct {
+	settings *Settings
+	client   *http.Client
+}
+
+func newLLM(s *Settings) *LLM {
+	// Follow the system's proxy settings, as browsers do.
+	transport := netproxy.Transport()
+	transport.TLSHandshakeTimeout = 15 * time.Second
+	return &LLM{
+		settings: s,
+		client:   &http.Client{Timeout: 5 * time.Minute, Transport: transport},
+	}
+}
+
+// Message is one turn of an ask conversation: "user" or "assistant".
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// Translate renders the English text into Chinese, streaming the result.
+func (l *LLM) Translate(ctx context.Context, text string, out *mygo.Channel[string]) error {
+	const system = "You are a professional translator. Translate the user's English text into natural, fluent Simplified Chinese. Output only the translation. Keep the original paragraph structure. Do not add explanations, notes or the original text."
+	return l.completeText(ctx, system, "Translate this text into Chinese:\n\n"+text, out)
+}
+
+// TranslateDocument translates the main body of a whole document. The model
+// is asked to find that body itself, since the captured text still carries
+// navigation, ads and other page furniture.
+func (l *LLM) TranslateDocument(ctx context.Context, text string, out *mygo.Channel[string]) error {
+	const system = "You are a professional translator and editor. The user gives the visible text of a web page or PDF captured by a reader. First identify the main article body, ignoring navigation, menus, advertisements, sidebars, footers, comments, related links and other boilerplate. Then translate that main body into natural, fluent Simplified Chinese. Output only the translation, keeping the original paragraph structure. Do not explain what you are doing or include the original text."
+	return l.completeText(ctx, system, "Document text:\n\n"+text, out)
+}
+
+// AskDocument answers a question about the main body of a whole document.
+func (l *LLM) AskDocument(ctx context.Context, question, text string, out *mygo.Channel[string]) error {
+	const system = "You are a helpful reading assistant. The user gives the visible text of a web page or PDF and a question. First identify the main article body, ignoring navigation, menus, advertisements, sidebars, footers, comments and other boilerplate, then answer the question based on that content. If the answer is not in the document, say so plainly. Answer precisely and concisely, in the language of the question."
+	return l.completeText(ctx, system, "Question:\n\n"+question+"\n\nDocument text:\n\n"+text, out)
+}
+
+// Ask answers the conversation about a selected text, streaming the result.
+// The history is the whole conversation so far: its first user turn carries
+// the selected text and the question, every later user turn a follow-up.
+func (l *LLM) Ask(ctx context.Context, history []Message, out *mygo.Channel[string]) error {
+	const system = "You are a helpful reading assistant. The conversation starts from a selected passage or the main body of the document; later user turns are follow-up questions about the same content. Answer precisely and concisely. Respond in the language of the user's prompt."
+	msgs, err := normalizeHistory(history)
+	if err != nil {
+		return err
+	}
+	cfg, err := l.settings.Get()
+	if err != nil {
+		return err
+	}
+	if cfg.Engine == EngineLogoscode {
+		return l.logoscode(ctx, cfg.Logoscode, conversationPrompt(system, msgs), out.Send)
+	}
+	p, err := l.settings.active()
+	if err != nil {
+		return err
+	}
+	return anthropicCompleteMessages(ctx, l.client, p, system, msgs, out.Send)
+}
+
+// conversationPrompt folds an ask conversation into one logoscode message,
+// since the CLI call is stateless from the app's point of view.
+func conversationPrompt(system string, msgs []Message) string {
+	var b strings.Builder
+	b.WriteString(system)
+	b.WriteString("\n\nConversation so far:\n")
+	for _, m := range msgs {
+		role := "User"
+		if m.Role == "assistant" {
+			role = "Assistant"
+		}
+		fmt.Fprintf(&b, "\n%s:\n%s\n", role, m.Content)
+	}
+	b.WriteString("\nReply to the last user turn.")
+	return b.String()
+}
+
+// normalizeHistory tidies and validates a conversation: it drops empty
+// turns, merges neighbors of the same role, and requires a non-empty
+// conversation that ends with the user's turn.
+func normalizeHistory(history []Message) ([]Message, error) {
+	var msgs []Message
+	for _, m := range history {
+		role := strings.TrimSpace(m.Role)
+		content := strings.TrimSpace(m.Content)
+		if role != "user" && role != "assistant" {
+			return nil, fmt.Errorf("无效的对话角色: %q", m.Role)
+		}
+		if content == "" {
+			continue
+		}
+		if n := len(msgs); n > 0 && msgs[n-1].Role == role {
+			msgs[n-1].Content += "\n\n" + content
+			continue
+		}
+		msgs = append(msgs, Message{Role: role, Content: content})
+	}
+	if len(msgs) == 0 {
+		return nil, errors.New("对话为空")
+	}
+	if msgs[len(msgs)-1].Role != "user" {
+		return nil, errors.New("对话必须以用户的提问结尾")
+	}
+	return msgs, nil
+}
+
+// logoscodeEvent is one JSON line of `logoscode run --format json`.
+type logoscodeEvent struct {
+	Type  string `json:"type"`
+	Delta string `json:"delta"`
+	Error struct {
+		Name    string `json:"name"`
+		Message string `json:"message"`
+		Data    struct {
+			Message string `json:"message"`
+		} `json:"data"`
+	} `json:"error"`
+}
+
+// logoscode runs the CLI with a prompt and hands its streamed text deltas to
+// send. The CLI reports model and tool failures as JSON error events while
+// still exiting successfully, so both channels are checked.
+func (l *LLM) logoscode(ctx context.Context, cfg LogoscodeConfig, prompt string, send func(string) error) error {
+	// Match the HTTP client's ceiling so a stalled CLI cannot run forever.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
+	bin, err := resolveLogoscode(cfg.Command)
+	if err != nil {
+		return err
+	}
+	args := []string{"run", "--format", "json"}
+	if cfg.Model != "" {
+		args = append(args, "-m", cfg.Model)
+	}
+	args = append(args, prompt)
+
+	cmd := exec.CommandContext(ctx, bin, args...)
+	// A neutral directory keeps the reader's project (AGENTS.md, tools)
+	// from shaping a translation.
+	cmd.Dir = os.TempDir()
+	// A desktop app can inherit NODE from its launcher. The CLI carries its
+	// own Node runtime and rejects a foreign one, so let it pick the embedded
+	// runtime: the same as running `env -u NODE logoscode ...`.
+	cmd.Env = envWithout(os.Environ(), "NODE", "NODE_OPTIONS")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("启动 logoscode 失败: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("启动 logoscode 失败: %w", err)
+	}
+	scanErr := scanLogoscode(stdout, send)
+	if scanErr != nil {
+		_ = cmd.Process.Kill()
+	}
+	waitErr := cmd.Wait()
+	if scanErr != nil {
+		return scanErr
+	}
+	if waitErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return fmt.Errorf("logoscode 执行失败: %s", msg)
+		}
+		return fmt.Errorf("logoscode 执行失败: %w", waitErr)
+	}
+	return nil
+}
+
+// scanLogoscode reads the CLI's JSONL output and forwards text deltas.
+func scanLogoscode(r io.Reader, send func(string) error) error {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var ev logoscodeEvent
+		if json.Unmarshal([]byte(line), &ev) != nil {
+			continue
+		}
+		switch ev.Type {
+		case "text_delta":
+			// "text" events repeat the whole part (and the user's prompt);
+			// only the deltas keep the answer from being duplicated.
+			if ev.Delta != "" {
+				if err := send(ev.Delta); err != nil {
+					return err
+				}
+			}
+		case "error":
+			msg := ev.Error.Data.Message
+			if msg == "" {
+				msg = ev.Error.Message
+			}
+			if msg == "" {
+				msg = ev.Error.Name
+			}
+			if msg == "" {
+				msg = "logoscode 返回错误"
+			}
+			return errors.New(msg)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("读取 logoscode 输出失败: %w", err)
+	}
+	return nil
+}
+
+// envWithout copies env, dropping the named variables.
+func envWithout(env []string, names ...string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		drop := false
+		for _, n := range names {
+			if strings.EqualFold(name, n) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// resolveLogoscode finds the CLI: an explicit path, PATH, or the usual
+// install locations a desktop app's PATH may omit.
+func resolveLogoscode(configured string) (string, error) {
+	if configured = strings.TrimSpace(configured); configured != "" {
+		if p, err := exec.LookPath(configured); err == nil {
+			return p, nil
+		}
+		if info, err := os.Stat(configured); err == nil && !info.IsDir() {
+			if abs, err := filepath.Abs(configured); err == nil {
+				return abs, nil
+			}
+			return configured, nil
+		}
+		return "", fmt.Errorf("找不到 logoscode 可执行文件: %s", configured)
+	}
+	if p, err := exec.LookPath("logoscode"); err == nil {
+		return p, nil
+	}
+	home, _ := os.UserHomeDir()
+	for _, p := range []string{
+		filepath.Join(home, ".local", "bin", "logoscode"),
+		filepath.Join(home, ".logoscode", "bin", "logoscode"),
+	} {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			return p, nil
+		}
+	}
+	return "", errors.New("未找到 logoscode 命令，请在设置中填写可执行文件路径")
+}
+
+// completeText sends one system/user prompt through the selected engine.
+func (l *LLM) completeText(ctx context.Context, system, user string, out *mygo.Channel[string]) error {
+	cfg, err := l.settings.Get()
+	if err != nil {
+		return err
+	}
+	if cfg.Engine == EngineLogoscode {
+		return l.logoscode(ctx, cfg.Logoscode, system+"\n\n"+user, out.Send)
+	}
+	return l.complete(ctx, system, user, out.Send)
+}
+
+// complete posts one streaming Messages API request and sends the text deltas.
+func (l *LLM) complete(ctx context.Context, system, user string, send func(string) error) error {
+	p, err := l.settings.active()
+	if err != nil {
+		return err
+	}
+	return anthropicComplete(ctx, l.client, p, system, user, send)
+}
+
+// messagesURL joins a provider's base URL with the Messages API path,
+// tolerating bases that already end in /v1.
+func messagesURL(base string) string {
+	base = strings.TrimSuffix(strings.TrimSpace(base), "/")
+	if strings.HasSuffix(base, "/v1/messages") {
+		return base
+	}
+	if strings.HasSuffix(base, "/v1") {
+		return base + "/messages"
+	}
+	return base + "/v1/messages"
+}
+
+// anthropicEvent is one event of the Messages API stream.
+type anthropicEvent struct {
+	Type  string `json:"type"`
+	Delta struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"delta"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// anthropicComplete posts one streaming Messages API request with a single
+// user turn to p and hands every text delta to send. It returns on the
+// first error.
+func anthropicComplete(
+	ctx context.Context,
+	client *http.Client,
+	p Provider,
+	system, user string,
+	send func(string) error,
+) error {
+	return anthropicCompleteMessages(ctx, client, p, system, []Message{{Role: "user", Content: user}}, send)
+}
+
+// anthropicCompleteMessages posts one streaming Messages API request for a
+// whole conversation to p and hands every text delta to send. It returns on
+// the first error.
+func anthropicCompleteMessages(
+	ctx context.Context,
+	client *http.Client,
+	p Provider,
+	system string,
+	msgs []Message,
+	send func(string) error,
+) error {
+	messages := make([]map[string]string, len(msgs))
+	for i, m := range msgs {
+		messages[i] = map[string]string{"role": m.Role, "content": m.Content}
+	}
+	body, err := json.Marshal(map[string]any{
+		"model":      p.Model,
+		"max_tokens": 8192,
+		"stream":     true,
+		"system":     system,
+		"messages":   messages,
+	})
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, messagesURL(p.BaseURL), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("x-api-key", p.Token)
+	req.Header.Set("Authorization", "Bearer "+p.Token)
+	req.Header.Set("anthropic-version", "2023-06-01")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		var e struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(msg, &e) == nil && e.Error.Message != "" {
+			return fmt.Errorf("API 错误 (%s): %s", resp.Status, e.Error.Message)
+		}
+		return fmt.Errorf("API 错误 (%s): %s", resp.Status, strings.TrimSpace(string(msg)))
+	}
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if data, ok := strings.CutPrefix(line, "data:"); ok {
+			var ev anthropicEvent
+			if json.Unmarshal([]byte(strings.TrimSpace(data)), &ev) != nil {
+				continue
+			}
+			switch ev.Type {
+			case "content_block_delta":
+				if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
+					if err := send(ev.Delta.Text); err != nil {
+						return err // the page stopped listening
+					}
+				}
+			case "message_stop":
+				return nil
+			case "error":
+				if ev.Error != nil {
+					return errors.New(ev.Error.Message)
+				}
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("读取响应流失败: %w", err)
+	}
+	return nil
+}

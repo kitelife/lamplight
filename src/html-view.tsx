@@ -1,0 +1,397 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { diag } from "@/diag";
+import { Skeleton } from "@/registry/components/skeleton/skeleton";
+import {
+  markTextInDoc,
+  readSelection,
+  setActiveMark,
+  scrollMarkToView,
+  unwrapAllMarks,
+  unwrapMarks,
+  type SelectionAt,
+} from "@/selection";
+import { DocMenu } from "@/doc-menu";
+import { documentText } from "@/doc-text";
+import { SelectionToolbar } from "@/selection-toolbar";
+import type { Tab } from "@/types";
+import { clampZoom, wheelZoom } from "@/zoom";
+import styles from "./app.module.css";
+
+interface Props {
+  tab: Tab;
+  onNavigate: (url: string) => void;
+  onAction: (kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) => void;
+  /** Translate or ask about the whole document body. */
+  onDocumentAction: (kind: "translate" | "ask", text: string, prompt?: string) => void;
+  /** Document zoom, 1 = 100%. */
+  zoom: number;
+  onZoom: (zoom: number) => void;
+  /** The result to highlight in the document, on hover or activation. */
+  activeResult: number | null;
+  /** Scroll this result's mark into view when the signal changes. */
+  scrollTo: { id: number; ts: number } | null;
+  /** Dissolve the marks of this removed result. */
+  removedResult: { id: number; ts: number } | null;
+  /** Dissolve every mark when the signal changes. */
+  clearedResults: { ts: number } | null;
+}
+
+/** How the sanitized page is shown. Sandboxed first; plain if the engine
+ *  keeps even allow-same-origin srcdoc frames opaque (old WebKit). */
+type FrameMode = "sandbox" | "plain";
+
+/** One event the relay script inside a sanitized page sends up. */
+type FrameEvent =
+  | { type: "mouseup" }
+  | { type: "keyup" }
+  | { type: "mousedown"; mark: boolean }
+  | { type: "contextmenu"; x: number; y: number }
+  | { type: "zoom"; delta: number }
+  | { type: "gesturestart" }
+  | { type: "gesturechange"; scale: number }
+  | { type: "scroll" }
+  | { type: "navigate"; href: string };
+
+/** The handlers of the live reader frames, keyed by the frame element the
+ *  relay identifies itself with. Module level: the relay may fire before
+ *  a frame's effect runs its first attach. */
+const frameHandlers = new Map<HTMLIFrameElement, (ev: FrameEvent) => void>();
+
+/** The sink the relay script calls (see sanitize.ts). WebKit does not
+ *  deliver events from a sandboxed frame to listeners the parent attached
+ *  to its document, so the page relays them itself. */
+(window as unknown as Record<string, unknown>)["__lpFrameEvent"] = (
+  frame: HTMLIFrameElement | null,
+  type: string,
+  detail: Record<string, unknown>,
+) => {
+  if (!frame) return;
+  const handler = frameHandlers.get(frame);
+  if (handler) handler({ type, ...detail } as FrameEvent);
+};
+
+/** The left pane of an HTML tab: an iframe with the sanitized page. */
+export function HtmlView({
+  tab,
+  onNavigate,
+  onAction,
+  onDocumentAction,
+  zoom,
+  onZoom,
+  activeResult,
+  scrollTo,
+  removedResult,
+  clearedResults,
+}: Props) {
+  const paneRef = useRef<HTMLDivElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [sel, setSel] = useState<SelectionAt | null>(null);
+  /** The document's context menu, in viewport coordinates. */
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [frameMode, setFrameMode] = useState<FrameMode>("sandbox");
+  /** null = attaching, true = wired, false = not accessible. */
+  const [docReady, setDocReady] = useState<boolean | null>(null);
+  /** The wired page shows no text and no media: a JavaScript-only shell. */
+  const [bodyEmpty, setBodyEmpty] = useState(false);
+  /** Bumped when the frame finishes loading, to try restoring marks again. */
+  const [frameLoaded, setFrameLoaded] = useState(0);
+  const navigateRef = useRef(onNavigate);
+  navigateRef.current = onNavigate;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const onZoomRef = useRef(onZoom);
+  onZoomRef.current = onZoom;
+  const gestureBase = useRef(1);
+
+  const checkSelection = useCallback(() => {
+    const pane = paneRef.current;
+    const iframe = iframeRef.current;
+    const win = iframe?.contentWindow;
+    diag("check", { hasPane: !!pane, hasIframe: !!iframe, hasWin: !!win });
+    if (!pane || !iframe || !win) return;
+    setSel(readSelection(win, pane, iframe));
+  }, []);
+
+  // Wire the frame once the sanitized page is in. The document starts as
+  // about:blank, soon replaced by the srcdoc page, so the frame is wired
+  // only once the injected <base> marker is there. Its events arrive
+  // through the relay script it carries (see sanitize.ts), not through
+  // listeners attached here: WebKit does not deliver those. If the
+  // document never becomes accessible — an engine that sandboxes srcdoc
+  // frames regardless of allow-same-origin — retry once without the
+  // sandbox: the page is sanitized, its only script is our relay.
+  useEffect(() => {
+    setSel(null);
+    setMenu(null);
+    setDocReady(null);
+    setBodyEmpty(false);
+    if (!tab.html) return;
+
+    let stopped = false;
+    let timer = 0;
+    let measureTimer = 0;
+    let wired: HTMLIFrameElement | null = null;
+
+    // The sanitized page cannot gain content, so once it is parsed its
+    // visible text decides whether the site ever rendered anything at all.
+    const measure = () => {
+      if (stopped) return;
+      const body = iframeRef.current?.contentDocument?.body;
+      if (!body) return;
+      const text = (body.innerText || body.textContent || "").trim();
+      const media = !!body.querySelector("img, picture, video, canvas, table");
+      setBodyEmpty(text.length < 80 && !media);
+    };
+    const scheduleMeasure = () => {
+      clearTimeout(measureTimer);
+      measureTimer = window.setTimeout(measure, 120);
+    };
+
+    const onFrameEvent = (ev: FrameEvent) => {
+      switch (ev.type) {
+        case "mouseup":
+        case "keyup":
+          // Synchronous, no timer: a hidden window's timers may be
+          // suspended, and a timer between mouseup and click races the
+          // toolbar away.
+          diag("up", { via: "relay", kind: ev.type });
+          checkSelection();
+          break;
+        case "mousedown":
+          setMenu(null);
+          if (!ev.mark) setSel(null);
+          break;
+        case "contextmenu": {
+          const iframe = iframeRef.current;
+          if (!iframe) return;
+          const rect = iframe.getBoundingClientRect();
+          setSel(null);
+          setMenu({ x: rect.left + ev.x, y: rect.top + ev.y });
+          break;
+        }
+        case "zoom":
+          setSel(null);
+          setMenu(null);
+          onZoomRef.current(wheelZoom(zoomRef.current, ev.delta));
+          break;
+        case "gesturestart":
+          setSel(null);
+          setMenu(null);
+          gestureBase.current = zoomRef.current;
+          break;
+        case "gesturechange":
+          onZoomRef.current(clampZoom(gestureBase.current * ev.scale));
+          break;
+        case "scroll":
+          setSel(null);
+          setMenu(null);
+          break;
+        case "navigate":
+          navigateRef.current(ev.href);
+          break;
+      }
+    };
+
+    const attach = () => {
+      if (stopped) return true;
+      if (wired) return true; // already wired by another path (load event)
+      const iframe = iframeRef.current;
+      let doc: Document | null = null;
+      try {
+        doc = iframe?.contentDocument ?? null;
+      } catch {
+        doc = null;
+      }
+      if (!iframe || !doc || !iframe.contentWindow) return false;
+      // The sanitized document always carries our <base>; about:blank does not.
+      // A still-parsing document is fine: the relay hears the nodes parsed
+      // after it too, and engines may never finish "loading" a hidden
+      // window, so waiting for readiness would wait forever.
+      if (!doc.querySelector("base[href]")) return false;
+
+      frameHandlers.set(iframe, onFrameEvent);
+      wired = iframe;
+      setDocReady(true);
+      // Tell tests (and the dump in e2e_test.go) the frame is wired.
+      iframe.dataset.lpReady = "1";
+      diag("attach", { mode: frameMode });
+      // A selection may already exist (made before the relay was heard);
+      // read it once now.
+      checkSelection();
+      console.info("[lamplight] iframe wired (relay)");
+      scheduleMeasure();
+      return true;
+    };
+
+    const onLoad = () => {
+      // The document may still be parsing right at load; give it a tick.
+      timer = window.setTimeout(attach, 0);
+      scheduleMeasure();
+      setFrameLoaded((n) => n + 1);
+    };
+    iframeRef.current?.addEventListener("load", onLoad);
+
+    const giveUpAfter = frameMode === "sandbox" ? 60 : 20; // attempts × 100ms
+    const poll = (attempt: number) => {
+      if (stopped) return;
+      if (attach()) return;
+      if (attempt < giveUpAfter) {
+        timer = window.setTimeout(() => poll(attempt + 1), 100);
+        return;
+      }
+      if (frameMode === "sandbox") {
+        console.warn("[lamplight] sandboxed srcdoc not accessible; retrying without sandbox");
+        setFrameMode("plain"); // remounts the iframe, effect runs again
+      } else {
+        console.warn("[lamplight] iframe document not accessible");
+        setDocReady(false);
+      }
+    };
+    poll(0);
+
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      clearTimeout(measureTimer);
+      iframeRef.current?.removeEventListener("load", onLoad);
+      if (wired) {
+        frameHandlers.delete(wired);
+        delete wired.dataset.lpReady;
+      }
+    };
+  }, [tab.html, frameMode, checkSelection]);
+
+  // Scale the sanitized page with CSS zoom, which keeps the frame's own
+  // viewport (and therefore selection coordinates) intact.
+  useEffect(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc?.documentElement) return;
+    if (zoom === 1) doc.documentElement.style.removeProperty("zoom");
+    else doc.documentElement.style.setProperty("zoom", String(zoom));
+  }, [zoom, docReady, frameLoaded, tab.html, frameMode]);
+
+  useEffect(() => {
+    setSel(null);
+    setMenu(null);
+  }, [zoom]);
+
+  // Reflect the hovered/activated result onto its marks.
+  useEffect(() => {
+    const doc = iframeRef.current?.contentDocument;
+    setActiveMark(doc, activeResult);
+  }, [activeResult, tab.html]);
+
+  // Results restored from the last session carry text, not a range: find
+  // their text again so hovering a card still highlights the source. The
+  // frame is wired as soon as its <base> parses, which may be before the
+  // body is in, so keep trying for a moment.
+  useEffect(() => {
+    if (docReady !== true) return;
+    let cancelled = false;
+    const timers: number[] = [];
+    let attempt = 0;
+    const mark = () => {
+      if (cancelled) return;
+      const doc = iframeRef.current?.contentDocument;
+      if (!doc) return;
+      let missing = 0;
+      for (const r of tab.results) {
+        if (r.scope === "document") continue;
+        if (!markTextInDoc(doc, r.sourceText, r.id)) missing++;
+      }
+      attempt++;
+      if (missing > 0 && attempt < 10) {
+        timers.push(window.setTimeout(mark, Math.min(1000, attempt * 120)));
+      }
+    };
+    mark();
+    return () => {
+      cancelled = true;
+      for (const t of timers) window.clearTimeout(t);
+    };
+  }, [docReady, tab.html, tab.results.length, frameLoaded]);
+
+  useEffect(() => {
+    if (scrollTo) {
+      const doc = iframeRef.current?.contentDocument;
+      scrollMarkToView(doc, scrollTo.id);
+    }
+  }, [scrollTo]);
+
+  useEffect(() => {
+    if (removedResult) unwrapMarks(iframeRef.current?.contentDocument, removedResult.id);
+  }, [removedResult]);
+
+  useEffect(() => {
+    if (clearedResults) unwrapAllMarks(iframeRef.current?.contentDocument);
+  }, [clearedResults]);
+
+  const act = (kind: "translate" | "ask" | "note", prompt?: string) => {
+    const doc = iframeRef.current?.contentDocument;
+    diag("act", { kind, hasSel: !!sel, hasDoc: !!doc });
+    if (!sel || !doc) {
+      console.info("[lamplight] act skipped:", kind, { hasSel: !!sel, hasDoc: !!doc });
+      return;
+    }
+    console.info("[lamplight] act:", kind, JSON.stringify(sel.text.slice(0, 60)));
+    onAction(kind, sel.text, doc, sel.range, prompt);
+    setSel(null);
+  };
+
+  const runDocAction = (kind: "translate" | "ask", prompt?: string) => {
+    const text = documentText(iframeRef.current?.contentDocument);
+    setMenu(null);
+    if (text) onDocumentAction(kind, text, prompt);
+  };
+
+  return (
+    <div ref={paneRef} className={styles.docPane}>
+      {tab.loading ? (
+        <div className={styles.docLoading}>
+          <Skeleton label="正在加载页面" lines={6} />
+        </div>
+      ) : tab.loadError ? (
+        <div className={styles.docError}>
+          <p className={styles.docErrorTitle}>无法加载页面</p>
+          <p className={styles.docErrorText}>{tab.loadError}</p>
+        </div>
+      ) : tab.html ? (
+        <iframe
+          key={frameMode}
+          ref={iframeRef}
+          className={styles.docFrame}
+          title={tab.title || tab.url}
+          srcDoc={tab.html}
+          sandbox={frameMode === "sandbox" ? "allow-scripts allow-same-origin" : undefined}
+        />
+      ) : null}
+      {docReady === false && !tab.loading && (
+        <p className={styles.paneBanner}>无法访问页面内容，请右键 → Inspect Element 查看控制台日志并反馈</p>
+      )}
+      {bodyEmpty && docReady && !tab.loading && !tab.loadError && (
+        <p className={styles.paneBanner} role="status">
+          页面没有可见正文：该站点可能依赖 JavaScript 渲染，抓取后仍为空。可复制链接到浏览器中打开。
+        </p>
+      )}
+      {menu && docReady === true && (
+        <DocMenu
+          x={menu.x}
+          y={menu.y}
+          onTranslate={() => runDocAction("translate")}
+          onAsk={(question) => runDocAction("ask", question)}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {sel && (
+        <SelectionToolbar
+          sel={sel}
+          paneWidth={paneRef.current?.clientWidth ?? 600}
+          onTranslate={() => act("translate")}
+          onAsk={(prompt) => act("ask", prompt)}
+          onNote={(note) => act("note", note)}
+          onClose={() => setSel(null)}
+        />
+      )}
+    </div>
+  );
+}
