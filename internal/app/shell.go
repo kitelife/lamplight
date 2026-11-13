@@ -1,6 +1,9 @@
 package app
 
 import (
+	"errors"
+	"net/url"
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -64,4 +67,13 @@ func (s *Shell) Address() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.address
+}
+
+// OpenExternal opens a link from a document in the user's default browser.
+func (s *Shell) OpenExternal(link string) error {
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("不支持的链接")
+	}
+	return mygo.Shell.OpenExternal(u.String())
 }

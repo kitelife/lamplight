@@ -1,4 +1,5 @@
 import { mathStyle, pageUsesMath, renderMathInDocument } from "@/math-render";
+import { extractPageTex } from "@/tex-macros";
 
 /** Styles injected into sanitized documents so shared marks render there. */
 const DOC_MARK_CSS = `
@@ -74,14 +75,20 @@ const RELAY_SRC = `
   }, { passive: false });
   window.addEventListener("scroll", function () { relay("scroll"); }, { passive: true });
   document.addEventListener("click", function (e) {
-    var a = e.target && e.target.closest ? e.target.closest("a") : null;
+    var t = e.target;
+    var mark = t && t.closest ? t.closest("mark.lp-mark") : null;
+    if (mark) {
+      relay("mark", { id: mark.getAttribute("data-lp-id") });
+      return;
+    }
+    var a = t && t.closest ? t.closest("a") : null;
     if (!a) return;
     var href = a.getAttribute("href");
     if (!href || href.charAt(0) === "#") return;
     e.preventDefault();
     var abs = "";
     try { abs = new URL(href, document.baseURI).toString(); } catch (err) { return; }
-    if (/^https?:/i.test(abs)) relay("navigate", { href: abs });
+    if (/^https?:/i.test(abs)) relay("openlink", { href: abs });
   }, true);
   document.addEventListener("submit", function (e) { e.preventDefault(); }, true);
 })();
@@ -95,6 +102,9 @@ const RELAY_SRC = `
 export function sanitizeHtml(html: string, baseUrl: string): string {
   const wantsMath = pageUsesMath(html);
   const doc = new DOMParser().parseFromString(html, "text/html");
+  // Read the page's TeX macros and custom colors before the scripts that
+  // define them are stripped below.
+  const pageTex = extractPageTex(doc);
 
   // Declarative shadow DOM: a browser attaches shadowrootmode templates to
   // their hosts while parsing, but DOMParser leaves them inert. Move their
@@ -149,7 +159,7 @@ export function sanitizeHtml(html: string, baseUrl: string): string {
   // The page's own KaTeX/MathJax script was stripped above; render the
   // formulas here so the reader shows math instead of LaTeX source.
   if (wantsMath) {
-    renderMathInDocument(doc);
+    renderMathInDocument(doc, pageTex);
     doc.head.appendChild(mathStyle(doc));
   }
 

@@ -222,12 +222,13 @@ func setUpTray() {
 }
 
 func main() {
-	docs, llm, settings, session := app.New()
+	docs, llm, settings, session, fonts := app.New()
 	shellSvc = app.NewShell()
 	mygo.Bind(docs)
 	mygo.Bind(llm)
 	mygo.Bind(settings)
 	mygo.Bind(session)
+	mygo.Bind(fonts)
 	mygo.Bind(shellSvc)
 	app.SetShellAddressHandler(func(address string) {
 		mainShell.address = address

@@ -13,6 +13,28 @@ export interface Config {
   activeIndex: number;
   /** Proxy is how the reader's page requests reach the web. */
   proxy: ProxyConfig;
+  /**
+   * ExpandResults shows every reading-assistant block in full at first
+   * sight; false keeps them folded until the reader opens them.
+   */
+  expandResults: boolean;
+  /**
+   * ResultFont is the face of a reading-assistant block's body; "" lets
+   * the app's own font show through.
+   */
+  resultFont: string;
+  /**
+   * ResultFontFallback is tried after ResultFont, so a Chinese face can
+   * cover what an English face lacks.
+   */
+  resultFontFallback: string;
+  /** ResultFontSize is the body size of a reading-assistant block, in px. */
+  resultFontSize: number;
+  /**
+   * CodeTheme is the color theme of a code block in an answer; "soft",
+   * "okaidia" or "github".
+   */
+  codeTheme: string;
 }
 
 /** FetchedDoc is a document fetched from the web. */
@@ -183,6 +205,20 @@ export const Session = {
 } as const;
 
 /**
+ * Fonts lists the font families installed on the system, so the reading
+ * assistant's font pickers offer what the machine can actually render.
+ */
+export const Fonts = {
+  /**
+   * List returns the installed font families, sorted for display. The walk
+   * runs once; later calls reuse the result.
+   */
+  list(): Promise<string[]> {
+    return call("Fonts.List");
+  },
+} as const;
+
+/**
  * Shell carries the active tab's address between the page and the native
  * title bar.
  */
@@ -190,6 +226,10 @@ export const Shell = {
   /** Address is the address of the page's active tab. */
   address(): Promise<string> {
     return call("Shell.Address");
+  },
+  /** OpenExternal opens a link from a document in the user's default browser. */
+  openExternal(link: string): Promise<void> {
+    return call("Shell.OpenExternal", link);
   },
   /** SetAddress is called by the page when its active tab's address changes. */
   setAddress(address: string): Promise<void> {

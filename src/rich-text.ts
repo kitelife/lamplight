@@ -144,6 +144,8 @@ export function sanitizeHtmlFragment(html: string): string {
       const keep =
         (tag === "a" && name === "href") ||
         (tag === "img" && name === "src") ||
+        // The language of a code block, for Prism to highlight it.
+        ((tag === "code" || tag === "pre") && name === "class" && /^language-[a-z0-9+#-]+$/i.test(attr.value.trim())) ||
         name === "alt" || name === "title" || name === "start" || name === "checked" || name === "disabled" ||
         ((tag === "td" || tag === "th") && (name === "colspan" || name === "rowspan"));
       if (!keep) el.removeAttribute(attr.name);

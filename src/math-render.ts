@@ -5,6 +5,7 @@
  *  font URLs made absolute because the page lives in another document. */
 import katex from "katex";
 import katexCss from "katex/dist/katex.min.css?inline";
+import { applyTexColors, type PageTex } from "@/tex-macros";
 
 const IGNORED_TAGS = new Set([
   "SCRIPT",
@@ -173,13 +174,15 @@ function splitAtDelimiters(text: string): Piece[] {
   return pieces;
 }
 
-/** renderFormula turns LaTeX into KaTeX markup in doc's own document. */
-function renderFormula(doc: Document, tex: string, display: boolean): Node | null {
+/** renderFormula turns LaTeX into KaTeX markup in doc's own document. The
+ *  macros and custom colors the page defined travel with every formula. */
+function renderFormula(doc: Document, tex: string, display: boolean, page: PageTex): Node | null {
   try {
-    const html = katex.renderToString(tex, {
+    const html = katex.renderToString(applyTexColors(tex, page.colors), {
       displayMode: display,
       throwOnError: false,
       strict: "ignore",
+      macros: page.macros,
     });
     const template = doc.createElement("template");
     template.innerHTML = html;
@@ -211,8 +214,9 @@ function mathNodes(root: Node): Text[] {
 }
 
 /** renderMathInDocument replaces LaTeX in doc's text nodes with KaTeX
- *  markup. Returns how many formulas were rendered. */
-export function renderMathInDocument(doc: Document): number {
+ *  markup, carrying the macros and colors the page defined. Returns how many
+ *  formulas were rendered. */
+export function renderMathInDocument(doc: Document, page: PageTex = { macros: {}, colors: {} }): number {
   let rendered = 0;
   for (const node of mathNodes(doc.body ?? doc.documentElement)) {
     const text = node.nodeValue ?? "";
@@ -227,7 +231,7 @@ export function renderMathInDocument(doc: Document): number {
         frag.appendChild(doc.createTextNode(piece.text));
         continue;
       }
-      const formula = renderFormula(doc, piece.tex, piece.display);
+      const formula = renderFormula(doc, piece.tex, piece.display, page);
       if (formula) {
         rendered++;
         frag.appendChild(formula);

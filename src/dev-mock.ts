@@ -107,7 +107,27 @@ export function mockConfig(): Config {
     ],
     activeIndex: 0,
     proxy: { mode: "system", url: "", bypass: "" },
+    expandResults: false,
+    resultFont: "",
+    resultFontFallback: "",
+    resultFontSize: 13,
+    codeTheme: "soft",
   };
+}
+
+/** The browser preview cannot enumerate installed fonts, so it offers the
+ *  common ones the mock article flow is likely to exercise. */
+export async function mockListFonts(): Promise<string[]> {
+  return [
+    "Arial",
+    "Georgia",
+    "Helvetica Neue",
+    "Hiragino Sans GB",
+    "Palatino",
+    "PingFang SC",
+    "Songti SC",
+    "Times New Roman",
+  ];
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -117,7 +137,17 @@ export async function mockStream(kind: "translate" | "ask", onDelta: (s: string)
   const words =
     kind === "translate"
       ? "注意 力 机制 允许 模型 在 生成 输出 的 每个 元素 时 ， 关注 输入 中 相关 的 部分 。"
-      : "（Mock 回答） 这段 内容 讲述 了 注意 力 机制 的 基本 原理 ： 通过 对 所有 输入 位置 计算 加权 和 ， 权重 由 数据 学习 得到 。";
+      : [
+          "（Mock 回答） 这段 内容 讲述 了 注意 力 机制 的 基本 原理 ：",
+          "```python",
+          "def attention(Q, K, V):",
+          "    # 权重由数据学习得到",
+          "    scores = Q @ K.T / math.sqrt(len(K))",
+          "    weights = softmax(scores)",
+          "    return weights @ V",
+          "```",
+          "通过 对 所有 输入 位置 计算 加权 和 ， 权重 由 数据 学习 得到 。",
+        ].join(" ");
   for (const w of words.split(" ")) {
     await sleep(60);
     onDelta(w);

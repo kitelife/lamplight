@@ -158,11 +158,12 @@ func TestMain(m *testing.M) {
 	}
 	mygo.SetFrontend(os.DirFS("dist"))
 
-	docs, llmSvc, settings, session := app.New()
+	docs, llmSvc, settings, session, fonts := app.New()
 	mygo.Bind(docs)
 	mygo.Bind(llmSvc)
 	mygo.Bind(settings)
 	mygo.Bind(session)
+	mygo.Bind(fonts)
 	sessionSvc = session
 
 	mygo.App.OnWindowAllClosed(func() {})
@@ -443,10 +444,15 @@ func TestE2ELocalHTML(t *testing.T) {
 <title>Local Doc</title>
 <link rel="stylesheet" href="style.css">
 <script defer src="katex/katex.min.js"></script>
+<script>
+window.MathJax = { tex: { macros: { bc: ["{\\color{my-blue} #1}", 1], v: "\\mathbf{v}" } } };
+MathJax.Extension["TeX/color"].colors["my-blue"] = '#306693';
+</script>
 </head>
 <body>
 <p id="target">A local paragraph with its own stylesheet.</p>
 <p id="math">Pythagoras: $a^2 + b^2 = c^2$.</p>
+<p id="macro">Page macro: $\v_\bc{t}$.</p>
 </body>
 </html>`), 0o644); err != nil {
 		t.Fatal(err)
@@ -472,6 +478,12 @@ func TestE2ELocalHTML(t *testing.T) {
 		const m = document.querySelector('iframe').contentDocument.getElementById('math');
 		return !!m && !!m.querySelector('.katex') && !m.innerText.includes('$');
 	})()`)
+	// The page's own TeX macro, defined in a script the reader strips, still
+	// reaches KaTeX from the saved configuration instead of erroring in red.
+	waitFor(t, p, `(() => {
+		const m = document.querySelector('iframe').contentDocument.getElementById('macro');
+		return !!m && !!m.querySelector('.katex') && !m.querySelector('.katex-error');
+	})()`)
 
 	if errs := pageErrors(t, p); errs != "" {
 		t.Fatalf("e2e: page errors: %s", errs)
@@ -487,13 +499,26 @@ func TestE2ERestoredSession(t *testing.T) {
 	p := w.Page()
 
 	waitFor(t, p, e2eFrameReady("#target"))
-	// The saved result card came back.
+	// The saved result card came back, folded by default.
+	waitFor(t, p, `document.querySelector('article button[aria-expanded="false"]') !== null`)
+	waitFor(t, p, `document.querySelector('article').innerText.indexOf('自注意力') < 0`)
+	eval(t, p, `document.querySelector('article button[aria-expanded="false"]').click()`)
 	waitFor(t, p, `(() => {
 		const card = document.querySelector('article');
 		return !!card && card.innerText.indexOf('自注意力') >= 0;
 	})()`)
 	// The mark was found again in the reloaded page.
 	waitFor(t, p, `document.querySelector('iframe').contentDocument.querySelector('mark.lp-mark[data-lp-id="9001"]') !== null`)
+
+	// Fold the card again, then click its mark: the card opens for the reader.
+	eval(t, p, `document.querySelector('article button[aria-expanded="true"]').click()`)
+	waitFor(t, p, `document.querySelector('article button[aria-expanded="false"]') !== null`)
+	eval(t, p, `(() => {
+		const f = document.querySelector('iframe');
+		const m = f.contentDocument.querySelector('mark.lp-mark[data-lp-id="9001"]');
+		m.dispatchEvent(new f.contentWindow.MouseEvent('click', {bubbles: true}));
+	})()`)
+	waitFor(t, p, `document.querySelector('article button[aria-expanded="true"]') !== null`)
 
 	if errs := pageErrors(t, p); errs != "" {
 		t.Fatalf("e2e: page errors: %s", errs)
@@ -516,6 +541,8 @@ func TestE2ERecentDocument(t *testing.T) {
 	// Clicking it opens the document with its context.
 	eval(t, p, `[...document.querySelectorAll('button')].find(b => b.textContent.indexOf('E2E Article') >= 0).click()`)
 	waitFor(t, p, e2eFrameReady("#target"))
+	waitFor(t, p, `document.querySelector('article button[aria-expanded="false"]') !== null`)
+	eval(t, p, `document.querySelector('article button[aria-expanded="false"]').click()`)
 	waitFor(t, p, `(() => {
 		const card = document.querySelector('article');
 		return !!card && card.innerText.indexOf('最近阅读的内容') >= 0;
@@ -913,6 +940,8 @@ func TestE2EHistoryPanel(t *testing.T) {
 	// Clicking the remaining record brings back its document, result and mark.
 	eval(t, p, `[...document.querySelectorAll('aside[aria-label="阅读历史"] li > button[data-lp-history-item]')][0].click()`)
 	waitFor(t, p, e2eFrameReady("#target"))
+	waitFor(t, p, `document.querySelector('article button[aria-expanded="false"]') !== null`)
+	eval(t, p, `document.querySelector('article button[aria-expanded="false"]').click()`)
 	waitFor(t, p, `(() => {
 		const card = document.querySelector('article');
 		return !!card && card.innerText.indexOf('历史内容') >= 0;

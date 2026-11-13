@@ -32,6 +32,8 @@ interface Props {
   onZoom: (zoom: number) => void;
   activeResult: number | null;
   scrollTo: { id: number; ts: number } | null;
+  /** Reveal this result's card in the reading assistant column. */
+  onFocusResult: (id: number) => void;
   /** Dissolve the marks of this removed result. */
   removedResult: { id: number; ts: number } | null;
   /** Dissolve every mark when the signal changes. */
@@ -54,6 +56,7 @@ export function PdfView({
   onZoom,
   activeResult,
   scrollTo,
+  onFocusResult,
   removedResult,
   clearedResults,
 }: Props) {
@@ -296,6 +299,12 @@ export function PdfView({
         // A press on the toolbar is its own business; only a press on the
         // document (not on a mark) dismisses the toolbar.
         if (!(e.target as Element | null)?.closest?.("mark.lp-mark, [data-lp-toolbar]")) setSel(null);
+      }}
+      onClick={(e) => {
+        // A click on an existing mark reveals its card in the assistant.
+        const mark = (e.target as Element | null)?.closest?.("mark.lp-mark[data-lp-id]");
+        const id = Number(mark?.getAttribute("data-lp-id"));
+        if (Number.isFinite(id)) onFocusResult(id);
       }}
       onScroll={() => {
         setSel(null);

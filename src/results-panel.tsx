@@ -1,13 +1,25 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { clampResultFontSize, fontFamilyCss } from "@/result-font";
 import { Button } from "@/registry/components/button/button";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
 import { Textarea } from "@/registry/components/textarea/textarea";
 import { renderRich } from "@/rich-text";
+import { highlightCodeBlocks } from "@/prism";
 import type { ResultItem } from "@/types";
 import styles from "./app.module.css";
 
 interface Props {
   results: ResultItem[];
+  /** Show every card open on first sight; false folds them. */
+  expandByDefault: boolean;
+  /** Bring this card into view and open it; a new signal carries a new ts. */
+  focus: { id: number; ts: number } | null;
+  /** The body face, the face tried after it, and the size in px. */
+  resultFont: string;
+  resultFontFallback: string;
+  resultFontSize: number;
+  /** Called once a focus request has been shown, so it is not replayed. */
+  onFocusHandled?: () => void;
   onRemove: (id: number) => void;
   onClear: () => void;
   onCollapse: () => void;
@@ -26,6 +38,12 @@ interface Props {
 /** The right pane: one card per translation, answer or note. */
 export function ResultsPanel({
   results,
+  expandByDefault,
+  focus,
+  resultFont,
+  resultFontFallback,
+  resultFontSize,
+  onFocusHandled,
   onRemove,
   onClear,
   onCollapse,
@@ -45,11 +63,52 @@ export function ResultsPanel({
     list.scrollTop = list.scrollHeight;
   }, [results]);
 
+  // A focus request comes from the document (a mark was clicked) or from a
+  // just-submitted selection action. Bring the card into view when it is not
+  // already fully visible, preferring its top so a fresh answer reads down.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!focus || !list) return;
+    const card = list.querySelector<HTMLElement>(`article[data-lp-result-id="${focus.id}"]`);
+    if (!card) return;
+    // Bringing an older card into view means the reader left the newest
+    // answer on purpose: do not let the stream pull the list back down.
+    const cards = list.querySelectorAll<HTMLElement>("article[data-lp-result-id]");
+    if (cards[cards.length - 1] !== card) stickToBottom.current = false;
+    // Two frames: the card may still be expanding its body after the focus
+    // signal, and the reveal should measure the open card, not the folded one.
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        const listRect = list.getBoundingClientRect();
+        const cardRect = card.getBoundingClientRect();
+        const visible = cardRect.top >= listRect.top - 1 && cardRect.bottom <= listRect.bottom + 1;
+        if (!visible) {
+          const above = cardRect.top < listRect.top;
+          const fits = cardRect.height <= list.clientHeight;
+          const top = above || !fits
+            ? list.scrollTop + cardRect.top - listRect.top - 8
+            : list.scrollTop + cardRect.bottom - listRect.bottom + 8;
+          list.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+        }
+        onFocusHandled?.();
+      });
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, [focus, onFocusHandled]);
+
   const busy = (r: ResultItem) => r.status === "streaming" || (r.turns ?? []).some((t) => t.status === "streaming");
   const streaming = results.some(busy);
+  const contentStyle = {
+    "--lp-result-font": fontFamilyCss(resultFont, resultFontFallback) ?? "inherit",
+    "--lp-result-font-size": `${clampResultFontSize(resultFontSize)}px`,
+  } as CSSProperties;
 
   return (
-    <div className={styles.results}>
+    <div className={styles.results} style={contentStyle}>
       <header className={styles.resultsHeader}>
         <span className={styles.resultsTitle}>
           阅读助手{results.length > 0 ? ` · ${results.length}` : ""}
@@ -80,6 +139,8 @@ export function ResultsPanel({
             key={r.id}
             result={r}
             index={i + 1}
+            defaultExpanded={expandByDefault}
+            focus={focus}
             onRemove={onRemove}
             onHover={onHover}
             onActivate={onActivate}
@@ -98,6 +159,8 @@ const KIND_LABEL: Record<ResultItem["kind"], string> = { translate: "翻译", as
 function ResultCard({
   result,
   index,
+  defaultExpanded,
+  focus,
   onRemove,
   onHover,
   onActivate,
@@ -107,6 +170,10 @@ function ResultCard({
 }: {
   result: ResultItem;
   index: number;
+  /** Whether the body starts open when the card first mounts. */
+  defaultExpanded: boolean;
+  /** A click in the document, or a submitted action, asks for this card. */
+  focus: { id: number; ts: number } | null;
   onRemove: (id: number) => void;
   onHover: (id: number | null) => void;
   onActivate: (id: number) => void;
@@ -116,10 +183,24 @@ function ResultCard({
   onUpdateNote?: (id: number, content: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(!defaultExpanded);
+  const prevDefault = useRef(defaultExpanded);
+  // The configuration may arrive after the cards mount (restore races the
+  // settings read): follow it when it changes.
+  useEffect(() => {
+    if (prevDefault.current === defaultExpanded) return;
+    prevDefault.current = defaultExpanded;
+    setCollapsed(!defaultExpanded);
+  }, [defaultExpanded]);
   // The follow-up field stays out of the way until the reader asks for it.
   const [followupOpen, setFollowupOpen] = useState(false);
   const [draft, setDraft] = useState(result.content);
+
+  // A card the reader asked for (by clicking its mark, or by submitting the
+  // action that made it) opens so its body is actually shown.
+  useEffect(() => {
+    if (focus?.id === result.id) setCollapsed(false);
+  }, [focus, result.id]);
 
   const saveNote = () => {
     const v = draft.trim();
@@ -130,6 +211,7 @@ function ResultCard({
   return (
     <article
       data-lp-kind={result.kind}
+      data-lp-result-id={result.id}
       className={styles.card + (result.kind === "note" ? " " + styles.cardNote : "")}
       onMouseEnter={() => onHover(result.id)}
       onMouseLeave={() => onHover(null)}
@@ -142,22 +224,21 @@ function ResultCard({
           </span>
         </button>
         <div className={styles.cardHeaderActions}>
-          {result.kind !== "note" && (
-            <button
-              className={styles.cardCollapse}
-              onClick={() => setCollapsed((v) => !v)}
-              title={collapsed ? "展开" : "收起"}
-              aria-label={collapsed ? "展开结果" : "收起结果"}
-              aria-expanded={!collapsed}
-            >
-              {collapsed ? "▸" : "▾"}
-            </button>
-          )}
+          <button
+            className={styles.cardCollapse}
+            onClick={() => setCollapsed((v) => !v)}
+            title={collapsed ? "展开" : "收起"}
+            aria-label={collapsed ? "展开结果" : "收起结果"}
+            aria-expanded={!collapsed}
+          >
+            {collapsed ? "▸" : "▾"}
+          </button>
           {result.kind === "note" && onUpdateNote && !editing && (
             <button
               className={styles.cardEdit}
               onClick={() => {
                 setDraft(result.content);
+                setCollapsed(false);
                 setEditing(true);
               }}
               title="编辑标记"
@@ -265,6 +346,17 @@ function RichAnswer({ id, content, onNavigate }: { id: string; content: string; 
   // Markdown becomes HTML and is sanitized; the conversion reruns per delta
   // of the stream, which cards this small take in stride.
   const rich = useMemo(() => (content ? renderRich(content) : ""), [content]);
+
+  // Code blocks light up once the stream settles: a delta rerender
+  // replaces the DOM under this div, so Prism runs after the text stops
+  // changing. The library — and its languages — load lazily.
+  useEffect(() => {
+    if (!rich || !rich.includes("language-")) return;
+    const timer = setTimeout(() => {
+      if (bodyRef.current) highlightCodeBlocks(bodyRef.current);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [rich]);
 
   // Mermaid diagrams render once the stream settles: half a diagram does
   // not parse, so the source stays visible until mermaid can draw it.

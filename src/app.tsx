@@ -28,6 +28,7 @@ import { wrapRange } from "@/selection";
 import { HtmlView } from "@/html-view";
 import { ResultsPanel } from "@/results-panel";
 import { SettingsDialog } from "@/settings-dialog";
+import { DEFAULT_RESULT_FONT_SIZE } from "@/result-font";
 import { clampZoom } from "@/zoom";
 import type { ResultItem, ResultTurn, Tab } from "@/types";
 import styles from "./app.module.css";
@@ -55,6 +56,15 @@ const docsReadPDF = (path: string): Promise<string> =>
   inApp ? Docs.readPDF(path) : mockReadPDF(path);
 
 const docsOpenHTML = (): Promise<string> => (inApp ? Docs.openHTML() : mockOpenHTML());
+
+/** Links in a document leave the reader and open in the system browser. */
+const openExternal = (url: string): void => {
+  if (!inApp) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  void Shell.openExternal(url).catch((err) => console.error("open external link:", err));
+};
 
 const docsReadHTML = (
   path: string,
@@ -164,6 +174,9 @@ export default function App() {
   /** The reading history column on the right; collapsed by default. */
   const [historyOpen, setHistoryOpen] = useState(false);
   const [scrollTo, setScrollTo] = useState<{ id: number; ts: number } | null>(null);
+  /** A card the reading assistant should reveal: its mark was clicked, or
+   *  the action that made it was just submitted. */
+  const [focusedResult, setFocusedResult] = useState<{ id: number; ts: number } | null>(null);
   const [removedResult, setRemovedResult] = useState<{ id: number; ts: number } | null>(null);
   const [clearedResults, setClearedResults] = useState<{ ts: number } | null>(null);
   /** Documents read before, for the home page and new tabs. */
@@ -186,6 +199,11 @@ export default function App() {
     apply();
     mq.addEventListener("change", apply);
   }, []);
+
+  // The code blocks of answers wear the theme the reader picked.
+  useEffect(() => {
+    document.documentElement.dataset.codeTheme = config?.codeTheme || "soft";
+  }, [config?.codeTheme]);
 
   const patchTab = useCallback((id: number, patch: Partial<Tab>) => {
     setTabs((ts) => ts.map((t) => (t.id === id ? { ...t, ...patch } : t)));
@@ -536,6 +554,15 @@ export default function App() {
     [config],
   );
 
+  /** Show a result in the reading assistant column, reopening the column
+   *  when it was collapsed. The ts makes a repeated request a new signal. */
+  const focusResult = useCallback((tabId: number, id: number) => {
+    setActiveResult(id);
+    setTabs((ts) => ts.map((t) => (t.id === tabId && !t.split ? { ...t, split: true } : t)));
+    setFocusedResult({ id, ts: Date.now() });
+  }, []);
+  const clearFocusedResult = useCallback(() => setFocusedResult(null), []);
+
   /** A selection action: anchor the source with marks, then stream the answer
    *  (or, for a note, save the reader's remark without calling the model). */
   const runAction = useCallback(
@@ -565,11 +592,13 @@ export default function App() {
           status: "done",
         };
         setTabs((ts) => ts.map((t) => (t.id === tabId ? { ...t, split: true, results: [...t.results, card] } : t)));
+        focusResult(tabId, id);
         return;
       }
 
       const card: ResultItem = { id, kind, sourceText: text, prompt, content: "", status: "streaming" };
       setTabs((ts) => ts.map((t) => (t.id === tabId ? { ...t, split: true, results: [...t.results, card] } : t)));
+      focusResult(tabId, id);
 
       if (kind === "ask") {
         const history: Message[] = [{ role: "user", content: askUserTurn(text, prompt ?? "") }];
@@ -578,7 +607,7 @@ export default function App() {
         streamResult(tabId, id, kind, (d) => llmTranslate(text, d));
       }
     },
-    [streamResult],
+    [streamResult, focusResult],
   );
 
   /** Translate or ask about the whole document: the model receives the
@@ -599,13 +628,14 @@ export default function App() {
         scope: "document",
       };
       setTabs((ts) => ts.map((t) => (t.id === tabId ? { ...t, split: true, results: [...t.results, card] } : t)));
+      focusResult(tabId, id);
       if (kind === "ask") {
         streamResult(tabId, id, "ask", (d) => llmAskDocument(prompt ?? "", body, d));
       } else {
         streamResult(tabId, id, "translate", (d) => llmTranslateDocument(body, d));
       }
     },
-    [streamResult],
+    [streamResult, focusResult],
   );
 
   /** A follow-up on a translation or ask card belongs to that card: it is
@@ -803,6 +833,11 @@ export default function App() {
               visible={tab.id === activeId}
               activeResult={activeResult}
               scrollTo={scrollTo}
+              focusedResult={focusedResult}
+              expandResults={config?.expandResults === true}
+              resultFont={config?.resultFont ?? ""}
+              resultFontFallback={config?.resultFontFallback ?? ""}
+              resultFontSize={config?.resultFontSize ?? DEFAULT_RESULT_FONT_SIZE}
               removedResult={removedResult}
               clearedResults={clearedResults}
               onPatch={patchTab}
@@ -824,6 +859,8 @@ export default function App() {
                 setActiveResult(id);
                 setScrollTo({ id, ts: Date.now() });
               }}
+              onFocusResult={focusResult}
+              onFocusHandled={clearFocusedResult}
             />
           ))}
         </div>
@@ -902,6 +939,11 @@ interface TabContentProps {
   visible: boolean;
   activeResult: number | null;
   scrollTo: { id: number; ts: number } | null;
+  focusedResult: { id: number; ts: number } | null;
+  expandResults: boolean;
+  resultFont: string;
+  resultFontFallback: string;
+  resultFontSize: number;
   removedResult: { id: number; ts: number } | null;
   clearedResults: { ts: number } | null;
   onPatch: (tabId: number, patch: Partial<Tab>) => void;
@@ -920,6 +962,8 @@ interface TabContentProps {
   onUpdateNote: (tabId: number, id: number, content: string) => void;
   onHoverResult: (id: number | null) => void;
   onActivateResult: (id: number) => void;
+  onFocusResult: (tabId: number, id: number) => void;
+  onFocusHandled: () => void;
 }
 
 function TabContent(props: TabContentProps) {
@@ -948,13 +992,14 @@ function TabContent(props: TabContentProps) {
               {tab.kind === "html" ? (
                 <HtmlView
                   tab={tab}
-                  onNavigate={(url) => props.onLoadUrl(tab.id, url)}
+                  onOpenExternal={openExternal}
                   onAction={action}
                   onDocumentAction={docAction}
                   zoom={tab.zoom}
                   onZoom={(z) => props.onPatch(tab.id, { zoom: clampZoom(z) })}
                   activeResult={props.activeResult}
                   scrollTo={props.scrollTo}
+                  onFocusResult={(id) => props.onFocusResult(tab.id, id)}
                   removedResult={props.removedResult}
                   clearedResults={props.clearedResults}
                 />
@@ -968,6 +1013,7 @@ function TabContent(props: TabContentProps) {
                     onZoom={(z) => props.onPatch(tab.id, { zoom: clampZoom(z) })}
                     activeResult={props.activeResult}
                     scrollTo={props.scrollTo}
+                    onFocusResult={(id) => props.onFocusResult(tab.id, id)}
                     removedResult={props.removedResult}
                     clearedResults={props.clearedResults}
                   />
@@ -993,6 +1039,12 @@ function TabContent(props: TabContentProps) {
                 <div className={styles.resultsWrap} style={{ width: tab.splitWidth }}>
                   <ResultsPanel
                     results={tab.results}
+                    expandByDefault={props.expandResults}
+                    focus={props.focusedResult}
+                    resultFont={props.resultFont}
+                    resultFontFallback={props.resultFontFallback}
+                    resultFontSize={props.resultFontSize}
+                    onFocusHandled={props.onFocusHandled}
                     onRemove={(id) => props.onRemoveResult(tab.id, id)}
                     onClear={() => props.onClearResults(tab.id)}
                     onUpdateNote={(id, content) => props.onUpdateNote(tab.id, id, content)}

@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Button } from "@/registry/components/button/button";
 import { Input } from "@/registry/components/input/input";
 import type { Config, Provider } from "@/mygo";
+import { DEFAULT_RESULT_FONT_SIZE, MAX_RESULT_FONT_SIZE, MIN_RESULT_FONT_SIZE, clampResultFontSize, fontFamilyCss } from "@/result-font";
+import { listSystemFonts } from "@/system-fonts";
 import styles from "./app.module.css";
 
 interface Props {
@@ -23,13 +25,28 @@ const emptyDraft = (): Config => ({
   providers: [],
   activeIndex: 0,
   proxy: systemProxy(),
+  expandResults: false,
+  resultFont: "",
+  resultFontFallback: "",
+  resultFontSize: DEFAULT_RESULT_FONT_SIZE,
+  codeTheme: "soft",
 });
+
+/** The code highlight themes an answer's code blocks may wear. */
+const codeThemes = [
+  { value: "soft", label: "静雅" },
+  { value: "okaidia", label: "明快" },
+  { value: "github", label: "素朴" },
+] as const;
 
 /** The settings modal: the answer engine (providers or logoscode), the
  *  providers themselves, and the page proxy. */
 export function SettingsDialog({ open, config, onClose, onSave }: Props) {
   const [draft, setDraft] = useState<Config>(emptyDraft);
   const [error, setError] = useState("");
+  /** The installed families; null while the system list is being read. */
+  const [systemFonts, setSystemFonts] = useState<string[] | null>(null);
+  const [fontsError, setFontsError] = useState("");
 
   useEffect(() => {
     if (!open || !config) return;
@@ -38,9 +55,34 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
       engine: config.engine === "logoscode" ? "logoscode" : "provider",
       logoscode: config.logoscode ?? emptyLogoscode(),
       proxy: config.proxy ?? systemProxy(),
+      expandResults: config.expandResults === true,
+      resultFont: config.resultFont ?? "",
+      resultFontFallback: config.resultFontFallback ?? "",
+      resultFontSize: clampResultFontSize(config.resultFontSize),
+      codeTheme: codeThemes.some((t) => t.value === config.codeTheme) ? config.codeTheme : "soft",
     });
     setError("");
   }, [open, config]);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    setSystemFonts(null);
+    setFontsError("");
+    void listSystemFonts().then(
+      (families) => {
+        if (alive) setSystemFonts(families);
+      },
+      (err: Error) => {
+        if (!alive) return;
+        setSystemFonts([]);
+        setFontsError(err.message || "无法读取系统字体列表");
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -52,6 +94,15 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const previewFamily = fontFamilyCss(draft.resultFont, draft.resultFontFallback);
+  const previewSize = clampResultFontSize(draft.resultFontSize);
+  // The installed families plus whatever the configuration already names,
+  // so a font missing on this machine stays selectable instead of vanishing.
+  const fontNames = new Set(systemFonts ?? []);
+  if (draft.resultFont) fontNames.add(draft.resultFont);
+  if (draft.resultFontFallback) fontNames.add(draft.resultFontFallback);
+  const fontOptions = [...fontNames].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
 
   const setProvider = (i: number, patch: Partial<Provider>) => {
     setDraft((d) => ({
@@ -94,6 +145,9 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
       },
       proxy,
       providers,
+      resultFont: draft.resultFont,
+      resultFontFallback: draft.resultFontFallback,
+      resultFontSize: clampResultFontSize(draft.resultFontSize),
     };
     if (providers.length > 0 && cfg.activeIndex >= providers.length) cfg.activeIndex = 0;
     onSave(cfg);
@@ -165,6 +219,97 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
               />
             </div>
           )}
+        </section>
+
+        <section className={styles.proxySection}>
+          <div className={styles.proxyHead}>
+            <h3 className={styles.proxyTitle}>阅读助手</h3>
+            <p className={styles.proxyHint}>新增或恢复的结果块如何显示</p>
+          </div>
+          <label className={styles.toggleRow}>
+            <input
+              type="checkbox"
+              checked={draft.expandResults}
+              onChange={(e) => setDraft((d) => ({ ...d, expandResults: e.target.checked }))}
+            />
+            <span className={styles.toggleText}>
+              <span className={styles.engineOptionTitle}>内容块默认展开</span>
+              <span className={styles.engineOptionHint}>关闭时，打开文档后各结果块默认折叠，点击箭头展开</span>
+            </span>
+          </label>
+          <div className={styles.resultTypeGrid}>
+            <label className={styles.proxyMode}>
+              <span className={styles.proxyModeLabel}>正文字体</span>
+              <select
+                className={styles.proxySelect}
+                value={draft.resultFont}
+                onChange={(e) => setDraft((d) => ({ ...d, resultFont: e.target.value }))}
+              >
+                <option value="">跟随应用默认</option>
+                {fontOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={styles.proxyMode}>
+              <span className={styles.proxyModeLabel}>回退字体（如中文）</span>
+              <select
+                className={styles.proxySelect}
+                value={draft.resultFontFallback}
+                onChange={(e) => setDraft((d) => ({ ...d, resultFontFallback: e.target.value }))}
+              >
+                <option value="">不设置回退字体</option>
+                {fontOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={styles.proxyMode}>
+              <span className={styles.proxyModeLabel}>字号（px）</span>
+              <input
+                className={styles.fontSizeInput}
+                type="number"
+                min={MIN_RESULT_FONT_SIZE}
+                max={MAX_RESULT_FONT_SIZE}
+                step={1}
+                value={draft.resultFontSize}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, resultFontSize: e.target.value === "" ? 0 : Number(e.target.value) }))
+                }
+              />
+            </label>
+            <label className={styles.proxyMode}>
+              <span className={styles.proxyModeLabel}>代码高亮主题</span>
+              <select
+                className={styles.proxySelect}
+                value={draft.codeTheme}
+                onChange={(e) => setDraft((d) => ({ ...d, codeTheme: e.target.value }))}
+              >
+                {codeThemes.map((t) => (
+                  <option key={t.value} value={t.value}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {fontsError ? (
+            <p className={styles.proxyError}>{fontsError}</p>
+          ) : (
+            <p className={styles.proxyHint + " " + styles.fontStatus}>
+              {systemFonts === null ? "正在读取系统字体…" : `共 ${systemFonts.length} 个系统字体可选`}
+            </p>
+          )}
+          <p
+            className={styles.fontPreview}
+            style={{ fontFamily: previewFamily, fontSize: `${previewSize}px` }}
+          >
+            The quick brown fox jumps over the lazy dog. 中英混排预览：阅读助手的结果块会使用这组字体和字号。
+          </p>
         </section>
 
         <section className={styles.proxySection}>

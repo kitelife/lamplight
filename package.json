@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@types/prismjs": "^1.26.6",
     "@vitejs/plugin-react": "^6.3.0",
     "framer-motion": "^14.11.0",
     "katex": "^0.19.1",
@@ -19,6 +20,7 @@
     "mermaid": "^12.3.0",
     "mygo-runtime": "^0.8.3",
     "pdfjs-dist": "^6.5.438",
+    "prismjs": "^1.30.0",
     "radix-ui": "^1.8.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

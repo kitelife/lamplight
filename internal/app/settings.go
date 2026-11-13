@@ -45,6 +45,49 @@ type Config struct {
 	ActiveIndex int             `json:"activeIndex"`
 	// Proxy is how the reader's page requests reach the web.
 	Proxy ProxyConfig `json:"proxy"`
+	// ExpandResults shows every reading-assistant block in full at first
+	// sight; false keeps them folded until the reader opens them.
+	ExpandResults bool `json:"expandResults"`
+	// ResultFont is the face of a reading-assistant block's body; "" lets
+	// the app's own font show through.
+	ResultFont string `json:"resultFont"`
+	// ResultFontFallback is tried after ResultFont, so a Chinese face can
+	// cover what an English face lacks.
+	ResultFontFallback string `json:"resultFontFallback"`
+	// ResultFontSize is the body size of a reading-assistant block, in px.
+	ResultFontSize int `json:"resultFontSize"`
+	// CodeTheme is the color theme of a code block in an answer; "soft",
+	// "okaidia" or "github".
+	CodeTheme string `json:"codeTheme"`
+}
+
+// The reading assistant's body size, kept in the range its setting offers.
+const (
+	defaultResultFontSize = 13
+	minResultFontSize     = 10
+	maxResultFontSize     = 24
+)
+
+// The code highlight themes a reading-assistant block may wear.
+const (
+	// CodeThemeSoft is the quiet pastel set the app ships with.
+	CodeThemeSoft = "soft"
+	// CodeThemeOkaidia is the bright, saturated set.
+	CodeThemeOkaidia = "okaidia"
+	// CodeThemeGitHub is the plain, low-noise set.
+	CodeThemeGitHub = "github"
+)
+
+// normalizeCodeTheme maps an unknown or empty theme to the soft one.
+func normalizeCodeTheme(theme string) string {
+	switch strings.TrimSpace(theme) {
+	case CodeThemeOkaidia:
+		return CodeThemeOkaidia
+	case CodeThemeGitHub:
+		return CodeThemeGitHub
+	default:
+		return CodeThemeSoft
+	}
 }
 
 func defaultConfig() Config {
@@ -53,8 +96,26 @@ func defaultConfig() Config {
 		Providers: []Provider{
 			{Name: "Anthropic", BaseURL: "https://api.anthropic.com", Model: "claude-sonnet-4-5"},
 		},
-		ActiveIndex: 0,
-		Proxy:       ProxyConfig{Mode: proxySystem},
+		ActiveIndex:    0,
+		Proxy:          ProxyConfig{Mode: proxySystem},
+		ResultFontSize: defaultResultFontSize,
+		CodeTheme:      CodeThemeSoft,
+	}
+}
+
+// normalizeResultType trims the font names and keeps the size usable, so a
+// hand-edited or old settings file cannot leave the cards unreadable.
+func normalizeResultType(cfg *Config) {
+	cfg.ResultFont = strings.TrimSpace(cfg.ResultFont)
+	cfg.ResultFontFallback = strings.TrimSpace(cfg.ResultFontFallback)
+	if cfg.ResultFontSize <= 0 {
+		cfg.ResultFontSize = defaultResultFontSize
+	}
+	if cfg.ResultFontSize < minResultFontSize {
+		cfg.ResultFontSize = minResultFontSize
+	}
+	if cfg.ResultFontSize > maxResultFontSize {
+		cfg.ResultFontSize = maxResultFontSize
 	}
 }
 
@@ -109,6 +170,8 @@ func (s *Settings) load() error {
 			s.cfg = defaultConfig()
 		}
 		s.cfg.Proxy = normalizeProxy(s.cfg.Proxy)
+		normalizeResultType(&s.cfg)
+		s.cfg.CodeTheme = normalizeCodeTheme(s.cfg.CodeTheme)
 	})
 	return s.err
 }
@@ -138,6 +201,8 @@ func (s *Settings) Save(cfg Config) error {
 		cfg.ActiveIndex = 0
 	}
 	cfg.Proxy = normalizeProxy(cfg.Proxy)
+	normalizeResultType(&cfg)
+	cfg.CodeTheme = normalizeCodeTheme(cfg.CodeTheme)
 	if err := validateProxy(cfg.Proxy); err != nil {
 		return err
 	}

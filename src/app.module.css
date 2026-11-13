@@ -728,7 +728,8 @@
 }
 
 .cardBody {
-  font-size: 13px;
+  font-family: var(--lp-result-font, inherit);
+  font-size: var(--lp-result-font-size, 13px);
   line-height: 1.7;
 }
 
@@ -804,18 +805,18 @@
 }
 
 .cardRich h1 {
-  font-size: 17px;
+  font-size: 1.31em;
 }
 
 .cardRich h2 {
-  font-size: 15px;
+  font-size: 1.15em;
 }
 
 .cardRich h3,
 .cardRich h4,
 .cardRich h5,
 .cardRich h6 {
-  font-size: 14px;
+  font-size: 1.08em;
 }
 
 .cardRich ul,
@@ -836,7 +837,7 @@
 
 .cardRich code {
   font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: 0.92em;
   background: var(--surface-muted);
   border-radius: 4px;
   padding: 1px 4px;
@@ -854,7 +855,7 @@
   background: none;
   border: 0;
   padding: 0;
-  font-size: 12px;
+  font-size: 0.92em;
   line-height: 1.6;
 }
 
@@ -867,7 +868,7 @@
 
 .cardRich table {
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 0.92em;
   display: block;
   max-width: 100%;
   overflow-x: auto;
@@ -1426,6 +1427,25 @@
   color: var(--text-muted);
 }
 
+.toggleRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.toggleRow input {
+  margin: 3px 0 0;
+  flex: none;
+}
+
+.toggleText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .proxyGrid {
   display: grid;
   gap: 10px;
@@ -1441,7 +1461,8 @@
   color: var(--text-secondary);
 }
 
-.proxySelect {
+.proxySelect,
+.fontSizeInput {
   font: inherit;
   color: var(--foreground);
   background: var(--surface-muted);
@@ -1450,10 +1471,42 @@
   padding: 6px 8px;
 }
 
-.proxySelect:focus {
+.fontSizeInput {
+  width: 100%;
+}
+
+.proxySelect:focus,
+.fontSizeInput:focus {
   outline: 2px solid var(--accent-subtle);
   outline-offset: -1px;
   border-color: var(--accent);
+}
+
+.resultTypeGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+  margin-top: 12px;
+}
+
+.resultTypeGrid > :last-child {
+  grid-column: span 2;
+  max-width: 160px;
+}
+
+.fontStatus {
+  margin: 10px 0 0;
+}
+
+.fontPreview {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  line-height: 1.7;
+  word-break: break-word;
 }
 
 .proxyError {

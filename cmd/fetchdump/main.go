@@ -18,7 +18,7 @@ func main() {
 		fmt.Println("usage: fetchdump <url> <out>")
 		os.Exit(2)
 	}
-	docs, _, _, _ := app.New()
+	docs, _, _, _, _ := app.New()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	doc, err := docs.Fetch(ctx, os.Args[1])

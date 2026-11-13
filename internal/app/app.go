@@ -16,7 +16,7 @@ func readFileLimited(path string, limit int64) ([]byte, error) {
 }
 
 // New returns the services to bind to the frontend.
-func New() (docs *Docs, llm *LLM, settings *Settings, session *Session) {
+func New() (docs *Docs, llm *LLM, settings *Settings, session *Session, fonts *Fonts) {
 	settings = newSettings()
-	return newDocs(settings), newLLM(settings), settings, newSession()
+	return newDocs(settings), newLLM(settings), settings, newSession(), newFonts()
 }

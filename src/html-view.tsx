@@ -19,7 +19,8 @@ import styles from "./app.module.css";
 
 interface Props {
   tab: Tab;
-  onNavigate: (url: string) => void;
+  /** Open a link clicked in the page in the external browser. */
+  onOpenExternal: (url: string) => void;
   onAction: (kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) => void;
   /** Translate or ask about the whole document body. */
   onDocumentAction: (kind: "translate" | "ask", text: string, prompt?: string) => void;
@@ -30,6 +31,8 @@ interface Props {
   activeResult: number | null;
   /** Scroll this result's mark into view when the signal changes. */
   scrollTo: { id: number; ts: number } | null;
+  /** Reveal this result's card in the reading assistant column. */
+  onFocusResult: (id: number) => void;
   /** Dissolve the marks of this removed result. */
   removedResult: { id: number; ts: number } | null;
   /** Dissolve every mark when the signal changes. */
@@ -50,7 +53,8 @@ type FrameEvent =
   | { type: "gesturestart" }
   | { type: "gesturechange"; scale: number }
   | { type: "scroll" }
-  | { type: "navigate"; href: string };
+  | { type: "mark"; id: string }
+  | { type: "openlink"; href: string };
 
 /** The handlers of the live reader frames, keyed by the frame element the
  *  relay identifies itself with. Module level: the relay may fire before
@@ -73,13 +77,14 @@ const frameHandlers = new Map<HTMLIFrameElement, (ev: FrameEvent) => void>();
 /** The left pane of an HTML tab: an iframe with the sanitized page. */
 export function HtmlView({
   tab,
-  onNavigate,
+  onOpenExternal,
   onAction,
   onDocumentAction,
   zoom,
   onZoom,
   activeResult,
   scrollTo,
+  onFocusResult,
   removedResult,
   clearedResults,
 }: Props) {
@@ -95,8 +100,10 @@ export function HtmlView({
   const [bodyEmpty, setBodyEmpty] = useState(false);
   /** Bumped when the frame finishes loading, to try restoring marks again. */
   const [frameLoaded, setFrameLoaded] = useState(0);
-  const navigateRef = useRef(onNavigate);
-  navigateRef.current = onNavigate;
+  const openExternalRef = useRef(onOpenExternal);
+  openExternalRef.current = onOpenExternal;
+  const focusRef = useRef(onFocusResult);
+  focusRef.current = onFocusResult;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   const onZoomRef = useRef(onZoom);
@@ -186,8 +193,14 @@ export function HtmlView({
           setSel(null);
           setMenu(null);
           break;
-        case "navigate":
-          navigateRef.current(ev.href);
+        case "mark": {
+          const id = Number(ev.id);
+          setSel(null);
+          if (Number.isFinite(id)) focusRef.current(id);
+          break;
+        }
+        case "openlink":
+          openExternalRef.current(ev.href);
           break;
       }
     };
