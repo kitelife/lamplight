@@ -1,5 +1,6 @@
 import { mathStyle, pageUsesMath, renderMathInDocument } from "@/math-render";
 import { extractPageTex } from "@/tex-macros";
+import { dropEmptyBlocks, stripStrayBreaks } from "@/html-clean";
 
 /** Styles injected into sanitized documents so shared marks render there. */
 const DOC_MARK_CSS = `
@@ -94,13 +95,21 @@ const RELAY_SRC = `
 })();
 `;
 
+/** Options that adjust what a sanitized document gets. */
+export interface SanitizeOptions {
+  /** Render `$…$` formulas even when the page asks for no math renderer.
+   *  A Markdown document carries formulas as text and has no script, so it
+   *  turns this on. Default: render only when the page calls for it. */
+  math?: boolean;
+}
+
 /**
  * sanitizeHtml parses fetched HTML, strips everything active (scripts, event
  * handlers, meta refresh, non-stylesheet links), injects a <base> so relative
  * URLs resolve, and returns a document ready for the sandboxed iframe.
  */
-export function sanitizeHtml(html: string, baseUrl: string): string {
-  const wantsMath = pageUsesMath(html);
+export function sanitizeHtml(html: string, baseUrl: string, opts: SanitizeOptions = {}): string {
+  const wantsMath = opts.math ?? pageUsesMath(html);
   const doc = new DOMParser().parseFromString(html, "text/html");
   // Read the page's TeX macros and custom colors before the scripts that
   // define them are stripped below.
@@ -162,6 +171,12 @@ export function sanitizeHtml(html: string, baseUrl: string): string {
     renderMathInDocument(doc, pageTex);
     doc.head.appendChild(mathStyle(doc));
   }
+
+  // Model-generated pages (and exports) space blocks with <br> and empty
+  // paragraphs; in the reader those show, and copy, as extra blank lines.
+  // Empty boxes are left alone here: on a fetched page they may be layout.
+  stripStrayBreaks(doc.body);
+  dropEmptyBlocks(doc.body, "p");
 
   return "<!DOCTYPE html>" + doc.documentElement.outerHTML;
 }

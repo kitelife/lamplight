@@ -3,6 +3,9 @@ import { Button } from "@/registry/components/button/button";
 import { Input } from "@/registry/components/input/input";
 import type { Config, Provider } from "@/mygo";
 import { DEFAULT_RESULT_FONT_SIZE, MAX_RESULT_FONT_SIZE, MIN_RESULT_FONT_SIZE, clampResultFontSize, fontFamilyCss } from "@/result-font";
+import { DEFAULT_DOC_WIDTH, MAX_DOC_WIDTH, MIN_DOC_WIDTH, clampDocWidth } from "@/doc-width";
+import { DEFAULT_DOC_FONT_SIZE, MAX_DOC_FONT_SIZE, MIN_DOC_FONT_SIZE, clampDocFontSize } from "@/doc-font";
+import { THEME_OPTIONS, normalizeTheme } from "@/theme";
 import { listSystemFonts } from "@/system-fonts";
 import styles from "./app.module.css";
 
@@ -17,7 +20,7 @@ const emptyProvider = (): Provider => ({ name: "", baseUrl: "https://api.anthrop
 
 const systemProxy = (): Config["proxy"] => ({ mode: "system", url: "", bypass: "" });
 
-const emptyLogoscode = (): Config["logoscode"] => ({ command: "", model: "" });
+const emptyLogoscode = (): Config["logoscode"] => ({ command: "", model: "", extraArgs: "" });
 
 const emptyDraft = (): Config => ({
   engine: "provider",
@@ -29,7 +32,12 @@ const emptyDraft = (): Config => ({
   resultFont: "",
   resultFontFallback: "",
   resultFontSize: DEFAULT_RESULT_FONT_SIZE,
+  docFont: "",
+  docFontFallback: "",
+  docFontSize: DEFAULT_DOC_FONT_SIZE,
+  docWidth: DEFAULT_DOC_WIDTH,
   codeTheme: "soft",
+  theme: "auto",
 });
 
 /** The code highlight themes an answer's code blocks may wear. */
@@ -53,13 +61,18 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
     setDraft({
       ...config,
       engine: config.engine === "logoscode" ? "logoscode" : "provider",
-      logoscode: config.logoscode ?? emptyLogoscode(),
+      logoscode: { ...emptyLogoscode(), ...config.logoscode },
       proxy: config.proxy ?? systemProxy(),
       expandResults: config.expandResults === true,
       resultFont: config.resultFont ?? "",
       resultFontFallback: config.resultFontFallback ?? "",
       resultFontSize: clampResultFontSize(config.resultFontSize),
+      docFont: config.docFont ?? "",
+      docFontFallback: config.docFontFallback ?? "",
+      docFontSize: clampDocFontSize(config.docFontSize),
+      docWidth: clampDocWidth(config.docWidth),
       codeTheme: codeThemes.some((t) => t.value === config.codeTheme) ? config.codeTheme : "soft",
+      theme: normalizeTheme(config.theme),
     });
     setError("");
   }, [open, config]);
@@ -96,12 +109,16 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
   if (!open) return null;
 
   const previewFamily = fontFamilyCss(draft.resultFont, draft.resultFontFallback);
+  const previewDocFamily = fontFamilyCss(draft.docFont, draft.docFontFallback);
   const previewSize = clampResultFontSize(draft.resultFontSize);
+  const previewDocSize = clampDocFontSize(draft.docFontSize);
   // The installed families plus whatever the configuration already names,
   // so a font missing on this machine stays selectable instead of vanishing.
   const fontNames = new Set(systemFonts ?? []);
   if (draft.resultFont) fontNames.add(draft.resultFont);
   if (draft.resultFontFallback) fontNames.add(draft.resultFontFallback);
+  if (draft.docFont) fontNames.add(draft.docFont);
+  if (draft.docFontFallback) fontNames.add(draft.docFontFallback);
   const fontOptions = [...fontNames].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
 
   const setProvider = (i: number, patch: Partial<Provider>) => {
@@ -142,12 +159,18 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
       logoscode: {
         command: draft.logoscode.command.trim(),
         model: draft.logoscode.model.trim(),
+        extraArgs: draft.logoscode.extraArgs.trim(),
       },
       proxy,
       providers,
       resultFont: draft.resultFont,
       resultFontFallback: draft.resultFontFallback,
       resultFontSize: clampResultFontSize(draft.resultFontSize),
+      docFont: draft.docFont,
+      docFontFallback: draft.docFontFallback,
+      docFontSize: clampDocFontSize(draft.docFontSize),
+      docWidth: clampDocWidth(draft.docWidth),
+      theme: normalizeTheme(draft.theme),
     };
     if (providers.length > 0 && cfg.activeIndex >= providers.length) cfg.activeIndex = 0;
     onSave(cfg);
@@ -163,6 +186,35 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
             ×
           </button>
         </header>
+
+        <section className={styles.proxySection}>
+          <div className={styles.proxyHead}>
+            <h3 className={styles.proxyTitle}>主题</h3>
+            <p className={styles.proxyHint}>应用与 Markdown / EPUB 文档的外观；跟随系统保留原有的亮色与暗色</p>
+          </div>
+          <div className={styles.themeGrid}>
+            {THEME_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={styles.themeCard + (draft.theme === option.id ? " " + styles.themeCardActive : "")}
+                aria-pressed={draft.theme === option.id}
+                onClick={() => setDraft((d) => ({ ...d, theme: option.id }))}
+              >
+                <span
+                  className={styles.themePreview}
+                  style={{ background: option.swatch.bg }}
+                  aria-hidden="true"
+                >
+                  <span className={styles.themePreviewMark} style={{ background: option.swatch.accent }} />
+                  <span className={styles.themePreviewMark} style={{ background: option.swatch.fg }} />
+                </span>
+                <span className={styles.themeName}>{option.label}</span>
+                <span className={styles.themeHint}>{option.hint}</span>
+              </button>
+            ))}
+          </div>
+        </section>
 
         <section className={styles.proxySection}>
           <div className={styles.proxyHead}>
@@ -217,8 +269,140 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
                 placeholder="provider/model，留空使用 logoscode 当前模型"
                 onChange={(e) => setDraft((d) => ({ ...d, logoscode: { ...d.logoscode, model: e.target.value } }))}
               />
+              <Input
+                label="额外参数（可选）"
+                value={draft.logoscode.extraArgs}
+                placeholder="如 --attach http://localhost:4096，追加到 logoscode run 之后"
+                onChange={(e) => setDraft((d) => ({ ...d, logoscode: { ...d.logoscode, extraArgs: e.target.value } }))}
+              />
             </div>
           )}
+        </section>
+
+        {draft.engine !== "logoscode" && (
+          <section className={styles.providerSection}>
+            <div className={styles.proxyHead}>
+              <h3 className={styles.proxyTitle}>模型服务商</h3>
+              <div className={styles.proxyHeadActions}>
+                <p className={styles.proxyHint}>选中一个作为当前服务商</p>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setDraft((d) => ({ ...d, providers: [...d.providers, emptyProvider()] }))}
+                >
+                  添加服务商
+                </Button>
+              </div>
+            </div>
+            <div className={styles.providerList}>
+              {draft.providers.map((p, i) => (
+                <div
+                  key={i}
+                  className={styles.providerItem + (i === draft.activeIndex ? " " + styles.providerActive : "")}
+                  onClick={() => setDraft((d) => ({ ...d, activeIndex: i }))}
+                >
+                  <div className={styles.providerHead}>
+                    <label className={styles.providerPick}>
+                      <input type="radio" name="active-provider" checked={i === draft.activeIndex} readOnly />
+                      当前服务商
+                    </label>
+                    <span className={styles.providerActions}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDraft((d) => ({
+                            ...d,
+                            providers: d.providers.filter((_, j) => j !== i),
+                            activeIndex: Math.max(0, d.activeIndex === i ? 0 : d.activeIndex > i ? d.activeIndex - 1 : d.activeIndex),
+                          }));
+                        }}
+                      >
+                        删除
+                      </Button>
+                    </span>
+                  </div>
+                  <div className={styles.providerGrid}>
+                    <Input label="名称" value={p.name} placeholder="如 Anthropic / Kimi / GLM" onChange={(e) => setProvider(i, { name: e.target.value })} />
+                    <Input label="Base URL" value={p.baseUrl} placeholder="https://api.anthropic.com" onChange={(e) => setProvider(i, { baseUrl: e.target.value })} />
+                    <Input label="API Token" value={p.token} type="password" placeholder="sk-…" onChange={(e) => setProvider(i, { token: e.target.value })} />
+                    <Input label="Model" value={p.model} placeholder="claude-sonnet-4-5" onChange={(e) => setProvider(i, { model: e.target.value })} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <section className={styles.proxySection}>
+          <div className={styles.proxyHead}>
+            <h3 className={styles.proxyTitle}>文档阅读</h3>
+            <p className={styles.proxyHint}>Markdown 与 EPUB 文档正文使用的字体和字号，HTML / PDF 文档不受影响</p>
+          </div>
+          <div className={styles.docFontGrid}>
+            <label className={styles.proxyMode}>
+              <span className={styles.proxyModeLabel}>正文字体</span>
+              <select
+                className={styles.proxySelect}
+                value={draft.docFont}
+                onChange={(e) => setDraft((d) => ({ ...d, docFont: e.target.value }))}
+              >
+                <option value="">跟随应用默认</option>
+                {fontOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={styles.proxyMode}>
+              <span className={styles.proxyModeLabel}>回退字体（如中文）</span>
+              <select
+                className={styles.proxySelect}
+                value={draft.docFontFallback}
+                onChange={(e) => setDraft((d) => ({ ...d, docFontFallback: e.target.value }))}
+              >
+                <option value="">不设置回退字体</option>
+                {fontOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={styles.proxyMode}>
+              <span className={styles.proxyModeLabel}>字号（px）</span>
+              <input
+                className={styles.fontSizeInput}
+                type="number"
+                min={MIN_DOC_FONT_SIZE}
+                max={MAX_DOC_FONT_SIZE}
+                step={1}
+                value={draft.docFontSize}
+                onChange={(e) =>
+                  setDraft((d) => ({ ...d, docFontSize: e.target.value === "" ? 0 : Number(e.target.value) }))
+                }
+              />
+            </label>
+          </div>
+          <div className={styles.docWidthRow}>
+            <span className={styles.proxyModeLabel}>正文宽度</span>
+            <span className={styles.docWidthValue}>{clampDocWidth(draft.docWidth)}px</span>
+            <input
+              className={styles.docWidthRange}
+              type="range"
+              min={MIN_DOC_WIDTH}
+              max={MAX_DOC_WIDTH}
+              step={10}
+              value={clampDocWidth(draft.docWidth)}
+              onChange={(e) => setDraft((d) => ({ ...d, docWidth: Number(e.target.value) }))}
+            />
+            <span className={styles.docWidthHint}>仅影响 Markdown 文档，HTML 与 EPUB 不受影响</span>
+          </div>
+          <p className={styles.fontPreview} style={{ fontFamily: previewDocFamily, fontSize: `${previewDocSize}px` }}>
+            The quick brown fox jumps over the lazy dog. 中英混排预览：Markdown 与 EPUB 文档正文会使用这组字体和字号。
+          </p>
         </section>
 
         <section className={styles.proxySection}>
@@ -350,62 +534,7 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
           {error && <p className={styles.proxyError}>{error}</p>}
         </section>
 
-        {draft.engine !== "logoscode" && (
-          <>
-            <div className={styles.proxyHead}>
-              <h3 className={styles.proxyTitle}>模型服务商</h3>
-              <p className={styles.proxyHint}>选中一个作为当前服务商</p>
-            </div>
-            <div className={styles.providerList}>
-              {draft.providers.map((p, i) => (
-                <div
-                  key={i}
-                  className={styles.providerItem + (i === draft.activeIndex ? " " + styles.providerActive : "")}
-                  onClick={() => setDraft((d) => ({ ...d, activeIndex: i }))}
-                >
-                  <div className={styles.providerHead}>
-                    <label className={styles.providerPick}>
-                      <input type="radio" name="active-provider" checked={i === draft.activeIndex} readOnly />
-                      当前服务商
-                    </label>
-                    <span className={styles.providerActions}>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDraft((d) => ({
-                            ...d,
-                            providers: d.providers.filter((_, j) => j !== i),
-                            activeIndex: Math.max(0, d.activeIndex === i ? 0 : d.activeIndex > i ? d.activeIndex - 1 : d.activeIndex),
-                          }));
-                        }}
-                      >
-                        删除
-                      </Button>
-                    </span>
-                  </div>
-                  <div className={styles.providerGrid}>
-                    <Input label="名称" value={p.name} placeholder="如 Anthropic / Kimi / GLM" onChange={(e) => setProvider(i, { name: e.target.value })} />
-                    <Input label="Base URL" value={p.baseUrl} placeholder="https://api.anthropic.com" onChange={(e) => setProvider(i, { baseUrl: e.target.value })} />
-                    <Input label="API Token" value={p.token} type="password" placeholder="sk-…" onChange={(e) => setProvider(i, { token: e.target.value })} />
-                    <Input label="Model" value={p.model} placeholder="claude-sonnet-4-5" onChange={(e) => setProvider(i, { model: e.target.value })} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-
         <footer className={styles.modalFooter}>
-          {draft.engine !== "logoscode" && (
-            <Button
-              variant="secondary"
-              onClick={() => setDraft((d) => ({ ...d, providers: [...d.providers, emptyProvider()] }))}
-            >
-              添加服务商
-            </Button>
-          )}
           <span className={styles.modalFooterRight}>
             <Button variant="ghost" onClick={onClose}>
               取消

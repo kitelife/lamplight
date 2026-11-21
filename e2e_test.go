@@ -138,14 +138,16 @@ func TestMain(m *testing.M) {
 			return
 		}
 		// An ask: answer with Markdown (to exercise rich rendering), with
-		// math and a mermaid diagram (to prove they render), with
+		// math, a mermaid diagram and an SVG (to prove they render), with
 		// raw-HTML vectors (to prove they are sanitized away) and the
 		// conversation's turn count (to prove the history rides along).
 		var req struct {
 			Messages []map[string]string `json:"messages"`
 		}
 		_ = json.Unmarshal(body, &req)
-		text := fmt.Sprintf("**你好**，世界：\n\n- 注意力\n- 序列\n\n勾股定理 $$c^2 = a^2 + b^2$$ 与 $x$，图：\n\n```mermaid\ngraph TD; A-->B;\n```\n\n（历史 %d 条）\n\n<script>alert(1)</script><img src=x onerror=alert(2)> [x](javascript:alert(3))", len(req.Messages))
+		// The indented formula is how a reading assistant receives a
+		// mis-indented display block: it must render, not show its source.
+		text := fmt.Sprintf("**你好**，世界：\n\n- 注意力\n- 序列\n\n勾股定理 $$c^2 = a^2 + b^2$$ 与 $x$，图：\n\n```mermaid\ngraph TD\nA -->|读入 }| B\n```\n\n```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"80\" height=\"80\"><circle cx=\"40\" cy=\"40\" r=\"30\" fill=\"#8b7cf8\"/></svg>\n```\n\n写成两个分量：\n\n    $$\n    \\boxed{a+b}\n    $$\n\n（历史 %d 条）\n\n<script>alert(1)</script><img src=x onerror=alert(2)> [x](javascript:alert(3))", len(req.Messages))
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, e2eSSE(text))
 	}))
@@ -490,6 +492,170 @@ MathJax.Extension["TeX/color"].colors["my-blue"] = '#306693';
 	}
 }
 
+// TestE2EMarkdown opens a local Markdown file: the reader must render it
+// into an HTML document (headings, lists, math), and selecting its text must
+// behave like selecting text on any page.
+func TestE2EMarkdown(t *testing.T) {
+	w := newE2EWindow(t)
+	p := w.Page()
+
+	dir := t.TempDir()
+	notes := filepath.Join(dir, "notes.md")
+	source := `# Markdown Notes
+
+<p id="target">A Markdown paragraph with a formula $a^2 + b^2 = c^2$.</p>
+
+Escaped brackets stay text: **\[UPDATE\]**, { a\[0\]++; } and \[0\].
+
+- first item
+- second item
+
+> [!warning] Read this
+> A callout is a quote with a marker.
+> Its body keeps the line breaks it is written with.
+>
+> - its body is Markdown
+
+> [!tip]- Folded
+> Hidden until opened.
+
+` + "```dot\ndigraph G { a -> b; }\n```\n" +
+		// A display formula laid out over two lines, with the underscores and
+		// spacing commands Markdown would otherwise eat.
+		"$$\no_t=\\sum_{j=0}^{L_t-1}\\alpha_{tj}\\,v_j,\n\\qquad j'=\\arg\\max_j s_{tj}\n$$\n" +
+		"```go\nfunc main() {\n\treturn\n}\n```\n"
+	if err := os.WriteFile(notes, []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor(t, p, `document.querySelector('input[aria-label="文档地址"]')`)
+	eval(t, p, fmt.Sprintf(`(() => {
+		const input = document.querySelector('input[aria-label="文档地址"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, %q);
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+		input.closest('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+	})()`, notes))
+
+	waitFor(t, p, e2eFrameReady("#target"))
+	// The tab wears the file's name, not the document's first heading.
+	waitFor(t, p, `[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'notes')`)
+	// A right-click on the tab opens a menu that renames it; the file keeps
+	// its own name.
+	eval(t, p, `(() => {
+		const title = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'notes');
+		const item = title.closest('[data-kind]');
+		const r = item.getBoundingClientRect();
+		item.dispatchEvent(new MouseEvent('contextmenu', {
+			bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 8,
+		}));
+	})()`)
+	waitFor(t, p, `document.querySelector('[role="menu"]') !== null`)
+	clickButton(t, p, "重命名")
+	waitFor(t, p, `document.querySelector('input[aria-label="重命名标签页"]') !== null`)
+	eval(t, p, `(() => {
+		const input = document.querySelector('input[aria-label="重命名标签页"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, '我的笔记');
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+		input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+	})()`)
+	waitFor(t, p, `[...document.querySelectorAll('button')].some(b => b.textContent.trim() === '我的笔记')`)
+	if got, err := os.ReadFile(notes); err != nil || !strings.Contains(string(got), "# Markdown Notes") {
+		t.Fatalf("renaming a tab changed its file: %v %q", err, got)
+	}
+	// The source was rendered: a heading, a list, no literal Markdown.
+	waitFor(t, p, `(() => {
+		const d = document.querySelector('iframe').contentDocument;
+		const h1 = d.querySelector('article h1');
+		return !!h1 && h1.innerText.trim() === 'Markdown Notes' &&
+			d.querySelectorAll('article li').length === 2 &&
+			d.body.innerText.indexOf('# Markdown') < 0;
+	})()`)
+	// An Obsidian callout becomes its card: the marker is gone, the head
+	// carries the title, and the body is ordinary Markdown. Obsidian draws
+	// one source line as one line, so the body keeps its line break.
+	waitFor(t, p, `(() => {
+		const d = document.querySelector('iframe').contentDocument;
+		const card = d.querySelector('article .lpCallout[data-callout="warning"]');
+		return !!card &&
+			card.querySelector('.lpCalloutTitle').innerText.trim() === 'Read this' &&
+			card.querySelectorAll('.lpCalloutBody p br').length === 1 &&
+			card.querySelectorAll('.lpCalloutBody li').length === 1 &&
+			d.body.innerText.indexOf('[!warning]') < 0;
+	})()`)
+	// A `-` after the marker folds the callout: its body is closed at first.
+	waitFor(t, p, `(() => {
+		const d = document.querySelector('iframe').contentDocument;
+		const card = d.querySelector('article details.lpCallout[data-callout="tip"]');
+		const body = card && card.querySelector('.lpCalloutBody');
+		return !!card && !card.open && body.getClientRects().length === 0;
+	})()`)
+	// The formula is KaTeX markup, not the raw LaTeX.
+	waitFor(t, p, `(() => {
+		const t = document.querySelector('iframe').contentDocument.getElementById('target');
+		return !!t && !!t.querySelector('.katex') && !t.innerText.includes('$');
+	})()`)
+	// A display formula survives Markdown's inline rules — underscores and
+	// spacing commands included — and renders as one block.
+	waitFor(t, p, `(() => {
+		const d = document.querySelector('iframe').contentDocument;
+		const blocks = d.querySelectorAll('article .katex-display');
+		const text = d.body.innerText;
+		return blocks.length === 1 && !text.includes('$$') &&
+			!text.includes('\\alpha') && text.includes('arg');
+	})()`)
+	// Markdown's `\[` escape is a literal bracket, not a display formula:
+	// escaped brackets in prose keep their text and never reach KaTeX.
+	waitFor(t, p, `(() => {
+		const d = document.querySelector('iframe').contentDocument;
+		const para = [...d.querySelectorAll('article p')]
+			.find(el => el.innerText.includes('Escaped brackets stay text'));
+		return !!para &&
+			para.innerText.includes('[UPDATE]') &&
+			para.innerText.includes('a[0]++') &&
+			para.innerText.includes('and [0].') &&
+			!para.querySelector('.katex') &&
+			!para.innerText.includes('\\');
+	})()`)
+	// A ```dot fence becomes the SVG Graphviz draws, not its source.
+	waitFor(t, p, `(() => {
+		const d = document.querySelector('iframe').contentDocument;
+		const box = d.querySelector('.lpGraphviz');
+		return !!box && !!box.querySelector('svg') && !box.querySelector('pre');
+	})()`)
+	// A fenced code block is Prism-highlighted, like an answer's.
+	waitFor(t, p, `(() => {
+		const d = document.querySelector('iframe').contentDocument;
+		return !!d.querySelector('pre > code.language-go .token.keyword');
+	})()`)
+
+	// Selecting the rendered text raises the reader's toolbar.
+	eval(t, p, `(() => {
+		const f = document.querySelector('iframe');
+		const d = f.contentDocument, w = f.contentWindow;
+		const para = d.getElementById('target');
+		const range = d.createRange();
+		range.selectNodeContents(para);
+		const sel = w.getSelection();
+		sel.removeAllRanges();
+		sel.addRange(range);
+		para.dispatchEvent(new w.MouseEvent('mouseup', {bubbles: true}));
+	})()`)
+	waitFor(t, p, `[...document.querySelectorAll('button')].some(b => b.textContent.trim() === '翻译')`)
+	clickButton(t, p, "翻译")
+	waitFor(t, p, `(() => {
+		const card = document.querySelector('article');
+		return !!card && /你好，世界。/.test(card.innerText);
+	})()`)
+	// The source is marked in the rendered document.
+	waitFor(t, p, `document.querySelector('iframe').contentDocument.querySelector('mark.lp-mark') !== null`)
+
+	if errs := pageErrors(t, p); errs != "" {
+		t.Fatalf("e2e: page errors: %s", errs)
+	}
+}
+
 // TestE2ERestoredSession starts from a session saved by an earlier run: the
 // document reloads from its URL and the result, with its mark, comes back.
 func TestE2ERestoredSession(t *testing.T) {
@@ -574,6 +740,105 @@ func TestE2ERecentRemoval(t *testing.T) {
 		const panel = document.querySelector('aside[aria-label="阅读历史"]');
 		return !!panel && panel.innerText.indexOf('还没有阅读记录') >= 0;
 	})()`)
+
+	if errs := pageErrors(t, p); errs != "" {
+		t.Fatalf("e2e: page errors: %s", errs)
+	}
+}
+
+// TestE2EAnthology collects the open document from its tab menu, shows it
+// in the anthology page and takes it out again.
+func TestE2EAnthology(t *testing.T) {
+	w := newE2EWindow(t)
+	p := w.Page()
+
+	waitFor(t, p, `document.querySelector('input[aria-label="文档地址"]')`)
+	eval(t, p, fmt.Sprintf(`(() => {
+		const input = document.querySelector('input[aria-label="文档地址"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, %q);
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+		input.closest('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+	})()`, articleURL))
+	waitFor(t, p, e2eFrameReady("#target"))
+
+	openMenu := `(() => {
+		const title = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'E2E Article');
+		const item = title.closest('[data-kind]');
+		const r = item.getBoundingClientRect();
+		item.dispatchEvent(new MouseEvent('contextmenu', {
+			bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 8,
+		}));
+	})()`
+	openAnthology := `document.querySelector('button[aria-label="文选"]').click()`
+
+	// The tab's menu offers collecting the document.
+	eval(t, p, openMenu)
+	waitFor(t, p, `[...document.querySelectorAll('[role="menu"] button')].some(b => b.textContent.trim() === '收藏')`)
+	clickButton(t, p, "收藏")
+	waitFor(t, p, `document.querySelector('[role="menu"]') === null`)
+
+	// The anthology page lists it.
+	eval(t, p, openAnthology)
+	waitFor(t, p, `document.querySelector('section[aria-label="文选"]') !== null`)
+	waitFor(t, p, `(() => {
+		const item = document.querySelector('section[aria-label="文选"] button[data-lp-anthology-item]');
+		return !!item && item.textContent.indexOf('E2E Article') >= 0;
+	})()`)
+
+	// × takes it out of the anthology, leaving the empty page.
+	eval(t, p, `document.querySelector('section[aria-label="文选"] button[aria-label="取消收藏"]').click()`)
+	waitFor(t, p, `(() => {
+		const page = document.querySelector('section[aria-label="文选"]');
+		return !!page && page.innerText.indexOf('还没有收藏的文档') >= 0 &&
+			page.querySelector('button[aria-label="取消收藏"]') === null;
+	})()`)
+
+	// Closing the page returns to the document; collecting again works.
+	eval(t, p, `document.querySelector('section[aria-label="文选"] button[aria-label="关闭文选"]').click()`)
+	waitFor(t, p, `document.querySelector('section[aria-label="文选"]') === null`)
+	eval(t, p, openMenu)
+	waitFor(t, p, `[...document.querySelectorAll('[role="menu"] button')].some(b => b.textContent.trim() === '收藏')`)
+	clickButton(t, p, "收藏")
+	waitFor(t, p, `document.querySelector('[role="menu"]') === null`)
+	eval(t, p, openAnthology)
+	waitFor(t, p, `document.querySelector('section[aria-label="文选"] button[data-lp-anthology-item]') !== null`)
+	// Clicking the collected document opens it and puts the page away.
+	eval(t, p, `document.querySelector('section[aria-label="文选"] button[data-lp-anthology-item]').click()`)
+	waitFor(t, p, `document.querySelector('section[aria-label="文选"]') === null`)
+	waitFor(t, p, e2eFrameReady("#target"))
+
+	if errs := pageErrors(t, p); errs != "" {
+		t.Fatalf("e2e: page errors: %s", errs)
+	}
+}
+
+// TestE2EAnthologyKeepsResults reopens a collected document from the
+// anthology and finds the reading assistant card and its mark again.
+func TestE2EAnthologyKeepsResults(t *testing.T) {
+	text := "Self-attention, also known as intra-attention, relates different positions of the same sequence to build a representation of that sequence."
+	session := fmt.Sprintf(`{"version":1,"tabs":[],"active":0,"favorites":[{"kind":"html","title":"E2E Collected","url":%q,"source":"web","split":true,"splitWidth":440,"zoom":1,"favoritedAt":%d,"results":[{"id":9101,"kind":"translate","sourceText":%q,"content":"收藏时的翻译。","status":"done"}]}]}`,
+		articleURL, time.Now().UnixMilli(), text)
+	w := newE2EWindowWithSession(t, session)
+	p := w.Page()
+
+	waitFor(t, p, `document.querySelector('button[aria-label="文选"]')`)
+	eval(t, p, `document.querySelector('button[aria-label="文选"]').click()`)
+	waitFor(t, p, `(() => {
+		const item = document.querySelector('section[aria-label="文选"] button[data-lp-anthology-item]');
+		return !!item && item.textContent.indexOf('E2E Collected') >= 0 && item.textContent.indexOf('1 条结果') >= 0;
+	})()`)
+
+	// Opening it restores the document, the folded card, its answer and mark.
+	eval(t, p, `document.querySelector('section[aria-label="文选"] button[data-lp-anthology-item]').click()`)
+	waitFor(t, p, e2eFrameReady("#target"))
+	waitFor(t, p, `document.querySelector('article button[aria-expanded="false"]') !== null`)
+	eval(t, p, `document.querySelector('article button[aria-expanded="false"]').click()`)
+	waitFor(t, p, `(() => {
+		const card = document.querySelector('article');
+		return !!card && card.innerText.indexOf('收藏时的翻译。') >= 0;
+	})()`)
+	waitFor(t, p, `document.querySelector('iframe').contentDocument.querySelector('mark.lp-mark[data-lp-id]') !== null`)
 
 	if errs := pageErrors(t, p); errs != "" {
 		t.Fatalf("e2e: page errors: %s", errs)
@@ -928,6 +1193,33 @@ func TestE2EHistoryPanel(t *testing.T) {
 		return items.length === 2 && items[0].title === %q && items[1].title === %q;
 	})()`, articleURL+"/new", articleURL))
 
+	// Search narrows the list by document title; saved result text alone
+	// does not match.
+	waitFor(t, p, `document.querySelector('aside[aria-label="阅读历史"] input[aria-label="搜索阅读历史"]')`)
+	eval(t, p, `(() => {
+		const input = document.querySelector('aside[aria-label="阅读历史"] input[aria-label="搜索阅读历史"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, 'oldest');
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+	})()`)
+	waitFor(t, p, fmt.Sprintf(`(() => {
+		const items = [...document.querySelectorAll('aside[aria-label="阅读历史"] li > button[data-lp-history-item]')];
+		return items.length === 1 && items[0].title === %q;
+	})()`, articleURL))
+
+	// A word that only appears in a saved result finds nothing.
+	eval(t, p, `(() => {
+		const input = document.querySelector('aside[aria-label="阅读历史"] input[aria-label="搜索阅读历史"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, '历史内容');
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+	})()`)
+	waitFor(t, p, `document.querySelectorAll('aside[aria-label="阅读历史"] li > button[data-lp-history-item]').length === 0`)
+
+	// Clearing the search brings every record back.
+	eval(t, p, `document.querySelector('aside[aria-label="阅读历史"] button[aria-label="清除搜索"]').click()`)
+	waitFor(t, p, `document.querySelectorAll('aside[aria-label="阅读历史"] li > button[data-lp-history-item]').length === 2`)
+
 	// Both records are unopened, so both can be cleared; removing the
 	// newest leaves the older one.
 	waitFor(t, p, `document.querySelectorAll('aside[aria-label="阅读历史"] button[aria-label="从阅读历史中移除"]').length === 2`)
@@ -1006,7 +1298,14 @@ func TestE2EAsk(t *testing.T) {
 		if (!/你好/.test(c.querySelector('[data-lp-rich] strong').textContent)) return false;
 		if (c.querySelectorAll('[data-lp-rich] li').length !== 2) return false;
 		if (!c.querySelector('[data-lp-rich] .katex')) return false;
-		if (!c.querySelector('[data-lp-mermaid]')) return false;
+		// No formula is left as its delimited source.
+		if (c.querySelector('[data-lp-rich]').innerText.indexOf('$$') >= 0) return false;
+		// The diagram draws despite the brace in its edge label.
+		if (!c.querySelector('[data-lp-mermaid] svg')) return false;
+		// The SVG fence renders as a diagram, not its source.
+		const svg = c.querySelector('img.lpSvg');
+		if (!svg || !/^data:image\/svg\+xml/.test(svg.getAttribute('src') || "")) return false;
+		if (svg.naturalWidth === 0) return false;
 		const html = c.querySelector('[data-lp-rich]').innerHTML;
 		return !/<script/i.test(html) && !/onerror/i.test(html) && !/javascript:/i.test(html);
 	})()`)

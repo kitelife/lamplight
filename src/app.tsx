@@ -1,37 +1,50 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { History, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { Channel, isMyGo } from "mygo-runtime";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { BookMarked, History, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
+import { Channel, isMyGo, onFileDrop } from "mygo-runtime";
 import { Docs, LLM, Settings, Shell, events, type Config, type Message } from "@/mygo";
 import {
   mockConfig,
   mockFetch,
-  mockOpenHTML,
-  mockOpenPDF,
+  mockOpenDocument,
   mockReadHTML,
+  mockReadEPUB,
+  mockReadMarkdown,
   mockReadPDF,
   mockStream,
 } from "@/dev-mock";
 import { diag } from "@/diag";
 import { Button } from "@/registry/components/button/button";
 import { sanitizeHtml } from "@/sanitize";
+import { renderMarkdownDocCached } from "@/markdown-cache";
+import { isMarkdownPath } from "@/markdown-doc";
+import { GUIDE_TITLE, GUIDE_URL, isGuideUrl } from "@/guide";
 import {
   loadSession,
   saveSession,
   sessionFrom,
   recentFromTab,
+  favoriteFromTab,
+  recentFromFavorite,
   recentKey,
-  RECENT_LIMIT,
   RECENT_HOME_LIMIT,
+  type FavoriteDoc,
   type RecentDoc,
 } from "@/session";
 import { wrapRange } from "@/selection";
+import { paragraphAround } from "@/paragraph";
 import { HtmlView } from "@/html-view";
 import { ResultsPanel } from "@/results-panel";
 import { SettingsDialog } from "@/settings-dialog";
 import { DEFAULT_RESULT_FONT_SIZE } from "@/result-font";
+import { DEFAULT_DOC_WIDTH, clampDocWidth } from "@/doc-width";
+import { DEFAULT_DOC_FONT_SIZE, clampDocFontSize } from "@/doc-font";
+import { applyTheme, normalizeTheme, type Appearance, type ThemeId } from "@/theme";
 import { clampZoom } from "@/zoom";
 import type { ResultItem, ResultTurn, Tab } from "@/types";
 import styles from "./app.module.css";
+// The usage guide is the same file the repository documents in, bundled as
+// text so it stays in step with the app.
+import usageGuide from "../USAGE.md?raw";
 
 /** The PDF pane loads lazily: pdfjs-dist (a large, engine-hungry library)
  *  stays out of the startup path — and off old WebKits that never open a
@@ -45,17 +58,28 @@ const inApp = isMyGo();
 /** The native shell draws the title bar; the page then leaves its own out. */
 const nativeBar = inApp && new URLSearchParams(location.search).get("nativebar") === "1";
 
-const docsFetch = (
-  url: string,
-): Promise<{ url: string; html: string; title: string; localPath?: string }> =>
+/** What every document loader answers: its address, HTML (or Markdown
+ *  source), title and, for local files, the path it stands for. */
+type FetchedDocResult = {
+  url: string;
+  html: string;
+  title: string;
+  format?: string;
+  localPath?: string;
+  sourceHash?: string;
+};
+
+const docsFetch = (url: string): Promise<FetchedDocResult> =>
   inApp ? Docs.fetch(url) : mockFetch(url);
 
-const docsOpenPDF = (): Promise<string> => (inApp ? Docs.openPDF() : mockOpenPDF());
+const docsOpenDocument = (): Promise<string> =>
+  inApp ? Docs.openDocument() : mockOpenDocument();
 
 const docsReadPDF = (path: string): Promise<string> =>
   inApp ? Docs.readPDF(path) : mockReadPDF(path);
 
-const docsOpenHTML = (): Promise<string> => (inApp ? Docs.openHTML() : mockOpenHTML());
+const docsReadEPUB = (path: string): Promise<FetchedDocResult> =>
+  inApp ? Docs.readEPUB(path) : mockReadEPUB(path);
 
 /** Links in a document leave the reader and open in the system browser. */
 const openExternal = (url: string): void => {
@@ -66,10 +90,11 @@ const openExternal = (url: string): void => {
   void Shell.openExternal(url).catch((err) => console.error("open external link:", err));
 };
 
-const docsReadHTML = (
-  path: string,
-): Promise<{ url: string; html: string; title: string; localPath?: string }> =>
+const docsReadHTML = (path: string): Promise<FetchedDocResult> =>
   inApp ? Docs.readHTML(path) : mockReadHTML(path);
+
+const docsReadMarkdown = (path: string): Promise<FetchedDocResult> =>
+  inApp ? Docs.readMarkdown(path) : mockReadMarkdown(path);
 
 const settingsGet = (): Promise<Config> => (inApp ? Settings.get() : Promise.resolve(mockConfig()));
 
@@ -78,10 +103,10 @@ const settingsSave = (cfg: Config): Promise<void> =>
 
 /** Streams a translation: the Go service through a channel in the app,
  *  the mock word by word in a browser. */
-function llmTranslate(text: string, onDelta: (s: string) => void): Promise<void> {
+function llmTranslate(text: string, context: string, onDelta: (s: string) => void): Promise<void> {
   if (!inApp) return mockStream("translate", onDelta);
   const ch = new Channel<string>(onDelta);
-  return LLM.translate(text, ch);
+  return LLM.translate(text, context, ch);
 }
 
 /** Streams an ask answer for a whole conversation: the Go service through a
@@ -107,18 +132,25 @@ function llmAskDocument(question: string, text: string, onDelta: (s: string) => 
 }
 
 /** The first user turn of an ask conversation: the selected text (or the
- *  document body) and the question about it. */
-const askUserTurn = (text: string, prompt: string, scope?: ResultItem["scope"]) =>
-  (scope === "document" ? "Document text" : "Selected text") +
-  ":\n\n" + text + "\n\nQuestion or instruction:\n\n" + prompt;
+ *  document body) and the question about it. The paragraph around a
+ *  selection rides along as context only; it is not part of the answer. */
+const askUserTurn = (text: string, prompt: string, scope?: ResultItem["scope"], context?: string) => {
+  const body =
+    (scope === "document" ? "Document text" : "Selected text") + ":\n\n" + text;
+  const around = context
+    ? "\n\nSurrounding paragraph (context only; do not translate or quote it unless asked):\n\n" + context
+    : "";
+  return body + around + "\n\nQuestion or instruction:\n\n" + prompt;
+};
 
 /** Rebuilds a card's conversation for the next follow-up. A translation
  *  seeds it with the instruction that produced it, so the model sees the
- *  source text, the translation and every earlier exchange. */
+ *  source text, its surrounding paragraph, the translation and every
+ *  earlier exchange. */
 function historyFromCard(card: ResultItem): Message[] {
   const msgs: Message[] = [];
   const first = card.kind === "translate" ? card.prompt || "Translate this text into Chinese." : (card.prompt ?? "");
-  msgs.push({ role: "user", content: askUserTurn(card.sourceText, first, card.scope) });
+  msgs.push({ role: "user", content: askUserTurn(card.sourceText, first, card.scope, card.contextText) });
   if (card.content) msgs.push({ role: "assistant", content: card.content });
   for (const turn of card.turns ?? []) {
     msgs.push({ role: "user", content: turn.prompt });
@@ -169,10 +201,17 @@ export default function App() {
   /** The address of the active tab, edited in the top bar. */
   const [address, setAddress] = useState("");
   const [config, setConfig] = useState<Config | null>(null);
+  /** The light/dark appearance the chosen theme currently resolves to; the
+   *  document iframes need it to pick their own surface and code palette. */
+  const [appearance, setAppearance] = useState<Appearance>(() =>
+    document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+  );
   const [activeResult, setActiveResult] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** The reading history column on the right; collapsed by default. */
   const [historyOpen, setHistoryOpen] = useState(false);
+  /** The anthology page: documents the reader collected for later. */
+  const [anthologyOpen, setAnthologyOpen] = useState(false);
   const [scrollTo, setScrollTo] = useState<{ id: number; ts: number } | null>(null);
   /** A card the reading assistant should reveal: its mark was clicked, or
    *  the action that made it was just submitted. */
@@ -181,6 +220,8 @@ export default function App() {
   const [clearedResults, setClearedResults] = useState<{ ts: number } | null>(null);
   /** Documents read before, for the home page and new tabs. */
   const [recent, setRecent] = useState<RecentDoc[]>([]);
+  /** Documents collected in the anthology, newest first. */
+  const [favorites, setFavorites] = useState<FavoriteDoc[]>([]);
   /** The latest tabs, for callbacks that read state outside render. */
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
@@ -191,14 +232,28 @@ export default function App() {
   activeIdRef.current = activeId;
   const recentRef = useRef(recent);
   recentRef.current = recent;
+  const favoritesRef = useRef(favorites);
+  favoritesRef.current = favorites;
+  /** The last dropped batch, so two reports of one drop open one tab. */
+  const lastDropRef = useRef({ key: "", at: 0 });
 
   useEffect(() => {
     settingsGet().then(setConfig).catch((err) => console.error("settings:", err));
+  }, []);
+
+  // The chosen theme paints the app and its documents. "auto" keeps the
+  // original light/dark palette and follows the system; a flavor pins one
+  // appearance until the reader picks another. A layout effect puts the
+  // tokens in place before the document iframes copy them.
+  useLayoutEffect(() => {
+    if (!config) return;
     const mq = matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => (document.documentElement.dataset.theme = mq.matches ? "dark" : "light");
+    const theme = normalizeTheme(config.theme);
+    const apply = () => setAppearance(applyTheme(theme, mq.matches));
     apply();
     mq.addEventListener("change", apply);
-  }, []);
+    return () => mq.removeEventListener("change", apply);
+  }, [config]);
 
   // The code blocks of answers wear the theme the reader picked.
   useEffect(() => {
@@ -209,113 +264,336 @@ export default function App() {
     setTabs((ts) => ts.map((t) => (t.id === id ? { ...t, ...patch } : t)));
   }, []);
 
-  /** Load a local HTML file into a tab: Go serves its directory over
-   *  loopback, so its stylesheets, images and fonts load, and scripts run
-   *  while the page is rendered. */
-  const loadLocalHtml = useCallback(
-    async (tabId: number, path: string) => {
-      patchTab(tabId, { kind: "html", loading: true, loadError: "", title: baseName(path) });
-      try {
-        const doc = await docsReadHTML(path);
-        patchTab(tabId, {
-          kind: "html",
-          html: sanitizeHtml(doc.html, doc.url),
-          htmlBase: doc.url,
-          url: path,
-          title: doc.title || baseName(path),
-          loading: false,
-          pdf: undefined,
-        });
-      } catch (err) {
-        patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
-      }
+  /** Take a document's title unless the reader renamed the tab. */
+  const patchTitle = useCallback((id: number, title: string) => {
+    if (!title) return;
+    setTabs((ts) => ts.map((t) => (t.id === id && !t.titleLocked ? { ...t, title } : t)));
+  }, []);
+
+  /** Rename one tab in the reader's own words. This changes the label in
+   *  the tab column (and the saved session) only; the file itself is never
+   *  touched. */
+  const renameTab = useCallback(
+    (id: number, title: string) => {
+      const value = title.trim();
+      if (!value) return;
+      patchTab(id, { title: value, titleLocked: true });
     },
     [patchTab],
   );
 
+  /** A document opened into a tab starts with its own title again; a
+   *  restore of the same document keeps the name the reader gave it. */
+  const unlockTitle = useCallback(
+    (id: number) => {
+      setTabs((ts) => ts.map((t) => (t.id === id && t.titleLocked ? { ...t, titleLocked: false } : t)));
+    },
+    [],
+  );
+
+  /** Load a local HTML file into a tab: Go serves its directory over
+   *  loopback, so its stylesheets, images and fonts load, and scripts run
+   *  while the page is rendered. */
+  const loadLocalHtml = useCallback(
+    async (tabId: number, path: string, keepLock = false) => {
+      if (!keepLock) unlockTitle(tabId);
+      patchTab(tabId, { kind: "html", format: undefined, loading: true, loadError: "" });
+      patchTitle(tabId, baseName(path));
+      try {
+        const doc = await docsReadHTML(path);
+        patchTab(tabId, {
+          kind: "html",
+          format: undefined,
+          html: sanitizeHtml(doc.html, doc.url),
+          htmlBase: doc.url,
+          url: path,
+          loading: false,
+          pdf: undefined,
+        });
+        patchTitle(tabId, doc.title || baseName(path));
+      } catch (err) {
+        patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
+      }
+    },
+    [patchTab, patchTitle, unlockTitle],
+  );
+
+  /** Show rendered Markdown in the tab's HTML pane. The address stays the
+   *  document's own — a file path or a URL — so the session reloads it. */
+  const showMarkdown = useCallback(
+    (tabId: number, doc: FetchedDocResult, address: string, fallbackTitle: string) => {
+      const show = (html: string) => {
+        patchTab(tabId, {
+          kind: "html",
+          format: "markdown",
+          html,
+          htmlBase: doc.url,
+          url: address,
+          loading: false,
+          loadError: "",
+          pdf: undefined,
+        });
+        patchTitle(tabId, markdownName(address) || fallbackTitle);
+      };
+      renderMarkdownDocCached(address, doc.html, doc.sourceHash ?? "", doc.url).then(show, (err: Error) =>
+        patchTab(tabId, { loading: false, loadError: err.message ?? String(err) }),
+      );
+    },
+    [patchTab, patchTitle],
+  );
+
+  /** Load a local Markdown file into a tab: render it into the safe HTML
+   *  document the reader shows, selecting and marking like any page. */
+  const loadMarkdown = useCallback(
+    async (tabId: number, path: string, keepLock = false) => {
+      if (!keepLock) unlockTitle(tabId);
+      patchTab(tabId, {
+        kind: "html",
+        format: "markdown",
+        loading: true,
+        loadError: "",
+      });
+      patchTitle(tabId, baseName(path));
+      try {
+        const doc = await docsReadMarkdown(path);
+        showMarkdown(tabId, doc, path, baseName(path));
+      } catch (err) {
+        patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
+      }
+    },
+    [patchTab, patchTitle, showMarkdown, unlockTitle],
+  );
+
+  /** Load the app's usage guide (USAGE.md, shipped with the page) into a
+   *  tab as Markdown, so it reads and translates like any other document. */
+  const loadGuide = useCallback(
+    (tabId: number, keepLock = false) => {
+      setAnthologyOpen(false);
+      if (!keepLock) unlockTitle(tabId);
+      patchTab(tabId, {
+        kind: "html",
+        format: "markdown",
+        url: GUIDE_URL,
+        loading: true,
+        loadError: "",
+        html: "",
+        pdf: undefined,
+      });
+      patchTitle(tabId, GUIDE_TITLE);
+      renderMarkdownDocCached(GUIDE_URL, usageGuide, "", GUIDE_URL).then(
+        (html) => patchTab(tabId, { html, htmlBase: GUIDE_URL, loading: false, loadError: "" }),
+        (err: Error) => patchTab(tabId, { loading: false, loadError: err.message ?? String(err) }),
+      );
+    },
+    [patchTab, patchTitle, unlockTitle],
+  );
+
+  /** Open the usage guide, which the menu bar and the tray menu ask for: an
+   *  open copy comes forward, else the start tab or a new one takes it. */
+  const openGuide = useCallback(() => {
+    const open = tabsRef.current.find((t) => t.url === GUIDE_URL);
+    if (open) {
+      setActiveId(open.id);
+      return;
+    }
+    const active = tabsRef.current.find((t) => t.id === activeIdRef.current);
+    if (active && active.kind === "start") {
+      loadGuide(active.id);
+      return;
+    }
+    const tab = makeTab();
+    setTabs((ts) => [...ts, tab]);
+    setActiveId(tab.id);
+    loadGuide(tab.id);
+  }, [loadGuide]);
+
+  /** Load a local EPUB into a tab. Go unpacks the book and joins its spine
+   *  into one page, served beside the book's own styles and images, so the
+   *  reader selects, marks and asks about it like any other document. */
+  const loadEpub = useCallback(
+    async (tabId: number, path: string, keepLock = false) => {
+      if (!keepLock) unlockTitle(tabId);
+      patchTab(tabId, {
+        kind: "html",
+        format: "epub",
+        loading: true,
+        loadError: "",
+        html: "",
+        htmlBase: "",
+        pdf: undefined,
+      });
+      patchTitle(tabId, baseName(path).replace(/\.epub$/i, ""));
+      try {
+        const doc = await docsReadEPUB(path);
+        patchTab(tabId, {
+          kind: "html",
+          format: "epub",
+          html: sanitizeHtml(doc.html, doc.url),
+          htmlBase: doc.url,
+          url: path,
+          loading: false,
+          loadError: "",
+          pdf: undefined,
+        });
+        patchTitle(tabId, doc.title || baseName(path));
+      } catch (err) {
+        patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
+      }
+    },
+    [patchTab, patchTitle, unlockTitle],
+  );
+
   /** Load a PDF from a path into a tab, for the dialog and for restore. */
   const loadPdf = useCallback(
-    async (tabId: number, path: string) => {
+    async (tabId: number, path: string, keepLock = false) => {
+      if (!keepLock) unlockTitle(tabId);
       patchTab(tabId, { kind: "pdf", loading: true, loadError: "" });
+      patchTitle(tabId, baseName(path));
       try {
         const data = await docsReadPDF(path);
         patchTab(tabId, {
           kind: "pdf",
           pdf: { path, name: baseName(path), data },
-          title: baseName(path),
           url: path,
           loading: false,
         });
+        patchTitle(tabId, baseName(path));
       } catch (err) {
         patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
       }
     },
-    [patchTab],
+    [patchTab, patchTitle, unlockTitle],
   );
 
-  /** Load a local file the address bar names: an HTML document or a PDF. */
+  /** Load a local file the address bar or the file dialog names: the kind
+   *  is decided from the file's name before anything is read. */
   const loadLocalPath = useCallback(
-    (tabId: number, path: string) => {
-      if (/\.pdf$/i.test(path)) void loadPdf(tabId, path);
-      else void loadLocalHtml(tabId, path);
+    (tabId: number, path: string, keepLock = false) => {
+      setAnthologyOpen(false);
+      switch (localDocumentKind(path)) {
+        case "pdf":
+          void loadPdf(tabId, path, keepLock);
+          break;
+        case "epub":
+          void loadEpub(tabId, path, keepLock);
+          break;
+        case "markdown":
+          void loadMarkdown(tabId, path, keepLock);
+          break;
+        default:
+          void loadLocalHtml(tabId, path, keepLock);
+      }
     },
-    [loadLocalHtml, loadPdf],
+    [loadEpub, loadLocalHtml, loadMarkdown, loadPdf],
   );
 
   /** Load a web page into a tab: fetch through Go, sanitize, show in the iframe. */
   const loadUrl = useCallback(
-    (tabId: number, rawUrl: string) => {
+    (tabId: number, rawUrl: string, keepLock = false) => {
+      setAnthologyOpen(false);
       let url = rawUrl.trim();
       if (!url) return;
-      const local = localFilePath(url);
-      if (local) {
-        loadLocalPath(tabId, local);
+      if (url === GUIDE_URL) {
+        loadGuide(tabId, keepLock);
         return;
       }
+      const local = localFilePath(url);
+      if (local) {
+        loadLocalPath(tabId, local, keepLock);
+        return;
+      }
+      if (!keepLock) unlockTitle(tabId);
       if (!/^https?:\/\//i.test(url)) url = "https://" + url;
-      patchTab(tabId, { kind: "html", url, loading: true, loadError: "", html: "", pdf: undefined, title: url });
+      patchTab(tabId, {
+        kind: "html",
+        format: undefined,
+        url,
+        loading: true,
+        loadError: "",
+        html: "",
+        pdf: undefined,
+      });
+      patchTitle(tabId, url);
       docsFetch(url).then(
-        (doc) =>
+        (doc) => {
+          const address = doc.localPath || doc.url;
+          if (doc.format === "markdown") {
+            showMarkdown(tabId, doc, address, safeHost(address));
+            return;
+          }
           patchTab(tabId, {
+            format: undefined,
             html: sanitizeHtml(doc.html, doc.url),
             htmlBase: doc.url,
-            url: doc.localPath || doc.url,
-            title: doc.title || safeHost(doc.localPath || doc.url),
+            url: address,
             loading: false,
-          }),
+          });
+          patchTitle(tabId, doc.title || safeHost(address));
+        },
         (err: Error) => patchTab(tabId, { loading: false, loadError: err.message ?? String(err) }),
       );
     },
-    [patchTab, loadLocalPath],
+    [patchTab, patchTitle, loadGuide, loadLocalPath, showMarkdown, unlockTitle],
   );
 
-  /** Ask for a PDF file, then load its bytes into the tab. */
-  const openPdf = useCallback(
+  /** Ask for a document; its kind is detected from the picked file. */
+  const openDocument = useCallback(
     async (tabId: number) => {
       try {
-        const path = await docsOpenPDF();
+        const path = await docsOpenDocument();
         if (!path) return;
-        await loadPdf(tabId, path);
+        loadLocalPath(tabId, path);
       } catch (err) {
         patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
       }
     },
-    [patchTab, loadPdf],
+    [loadLocalPath, patchTab],
   );
 
-  /** Ask for a local HTML file, then load it with its assets. */
-  const openLocalHtml = useCallback(
-    async (tabId: number) => {
-      try {
-        const path = await docsOpenHTML();
-        if (!path) return;
-        await loadLocalHtml(tabId, path);
-      } catch (err) {
-        patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
+  /** Files dropped from Finder or Explorer. The first one fills the empty
+   *  start tab when it is showing; every other file gets a tab of its own.
+   *  The kind of each file is detected from its name before it is read. */
+  const openDroppedFiles = useCallback(
+    (paths: string[]) => {
+      const files = paths.filter((path) => path.trim() !== "");
+      if (files.length === 0) return;
+      // The native surface and the page can both report the same drop;
+      // open one batch once.
+      const key = [...files].sort().join("\n");
+      const now = Date.now();
+      const last = lastDropRef.current;
+      if (last.key === key && now - last.at < 1500) return;
+      lastDropRef.current = { key, at: now };
+      const active = tabsRef.current.find((t) => t.id === activeIdRef.current);
+      const first = files[0]!;
+      if (active && active.kind === "start") {
+        loadLocalPath(active.id, first);
+      } else {
+        const tab = makeTab();
+        setTabs((ts) => [...ts, tab]);
+        setActiveId(tab.id);
+        loadLocalPath(tab.id, first);
+      }
+      for (const path of files.slice(1)) {
+        const tab = makeTab();
+        setTabs((ts) => [...ts, tab]);
+        loadLocalPath(tab.id, path);
       }
     },
-    [patchTab, loadLocalHtml],
+    [loadLocalPath],
   );
+
+  useEffect(() => {
+    if (!inApp) return;
+    // The window reports drops the native surface takes; the page reports
+    // the ones it sees. Either opens the files, and duplicates are ignored.
+    const offNative = onFileDrop(({ paths }) => openDroppedFiles(paths));
+    const offShell = events.shellFiles.on((paths) => openDroppedFiles(paths));
+    return () => {
+      offNative();
+      offShell();
+    };
+  }, [openDroppedFiles]);
 
   /** Open a document from the home page's list, with the results and split
    *  it had when it was last read. */
@@ -324,6 +602,8 @@ export default function App() {
       const results = remapResults(doc.results);
       patchTab(tabId, {
         kind: doc.kind,
+        format: doc.format,
+        titleLocked: doc.titleLocked,
         url: doc.url,
         title: doc.title || baseName(doc.url),
         results,
@@ -336,17 +616,18 @@ export default function App() {
         htmlBase: "",
         pdf: undefined,
       });
-      if (doc.kind === "pdf") void loadPdf(tabId, doc.url);
-      else if (doc.source === "file") void loadLocalHtml(tabId, doc.url);
-      else loadUrl(tabId, doc.url);
+      if (doc.kind === "pdf") void loadPdf(tabId, doc.url, true);
+      else if (doc.source === "file") void loadLocalPath(tabId, doc.url, true);
+      else loadUrl(tabId, doc.url, true);
     },
-    [loadLocalHtml, loadPdf, loadUrl, patchTab],
+    [loadLocalPath, loadPdf, loadUrl, patchTab],
   );
 
   /** Open a document from the history column: an open one is brought to
    *  the front; otherwise it opens in the start tab or in a new one. */
   const restoreRecent = useCallback(
     (doc: RecentDoc) => {
+      setAnthologyOpen(false);
       const open = tabsRef.current.find((t) => t.kind === doc.kind && t.url === doc.url);
       if (open) {
         setActiveId(open.id);
@@ -373,12 +654,15 @@ export default function App() {
       if (cancelled) return;
       if (!saved || saved.tabs.length === 0) {
         setRecent(saved?.recent ?? []);
+        setFavorites(saved?.favorites ?? []);
         hydrated.current = true;
         return;
       }
       const restored = saved.tabs.map((st) => {
         const tab = makeTab();
         tab.kind = st.kind;
+        tab.format = st.format;
+        tab.titleLocked = st.titleLocked;
         tab.title = st.title || baseName(st.url);
         tab.url = st.url;
         tab.results = st.results;
@@ -395,11 +679,12 @@ export default function App() {
       const active = restored[Math.min(saved.active, restored.length - 1)] ?? restored[0]!;
       setActiveId(active.id);
       setRecent(saved.recent);
+      setFavorites(saved.favorites);
       restored.forEach((tab, i) => {
         const st = saved.tabs[i]!;
-        if (st.kind === "pdf") void loadPdf(tab.id, st.url);
-        else if (st.source === "file") void loadLocalHtml(tab.id, st.url);
-        else loadUrl(tab.id, st.url);
+        if (st.kind === "pdf") void loadPdf(tab.id, st.url, true);
+        else if (st.source === "file") void loadLocalPath(tab.id, st.url, true);
+        else loadUrl(tab.id, st.url, true);
       });
     }).catch((err) => {
       // Saving from an unrestored state is better than never saving.
@@ -409,17 +694,15 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [loadLocalHtml, loadPdf, loadUrl]);
+  }, [loadLocalPath, loadPdf, loadUrl]);
 
-  /** Note a document as recently read, with the context it has now. */
+  /** Note a document as recently read, with the context it has now. The
+   *  usage guide is app help, not a document, so it stays out of the list. */
   const recordRecent = useCallback((tab: Tab) => {
-    if (tab.kind === "start" || !tab.url) return;
+    if (tab.kind === "start" || !tab.url || isGuideUrl(tab.url)) return;
     setRecent((list) => {
       const entry = recentFromTab(tab);
-      const next = [entry, ...list.filter((e) => recentKey(e) !== recentKey(entry))].slice(
-        0,
-        RECENT_LIMIT,
-      );
+      const next = [entry, ...list.filter((e) => recentKey(e) !== recentKey(entry))];
       recentRef.current = next;
       return next;
     });
@@ -436,6 +719,49 @@ export default function App() {
       return next;
     });
   }, []);
+
+  /** Collect a tab in the anthology, or take it out again. A document is
+   *  identified by where it came from, so collecting it twice is the same
+   *  document. */
+  const toggleFavorite = useCallback((id: number) => {
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (!tab || tab.kind === "start" || !tab.url || isGuideUrl(tab.url)) return;
+    const key = recentKey(tab);
+    setFavorites((list) => {
+      const exists = list.some((doc) => recentKey(doc) === key);
+      const next = exists
+        ? list.filter((doc) => recentKey(doc) !== key)
+        : [favoriteFromTab(tab), ...list.filter((doc) => recentKey(doc) !== key)];
+      favoritesRef.current = next;
+      return next;
+    });
+  }, []);
+
+  /** Take a document out of the anthology. */
+  const removeFavorite = useCallback((doc: FavoriteDoc) => {
+    const key = recentKey(doc);
+    setFavorites((list) => {
+      const next = list.filter((e) => recentKey(e) !== key);
+      favoritesRef.current = next;
+      return next;
+    });
+  }, []);
+
+  /** Open a collected document and put the anthology away, so the reader
+   *  lands in the document rather than on the list. The history entry for
+   *  the same document, if any, carries the later reading context; the
+   *  favorite's own snapshot is the fallback. */
+  const openFavorite = useCallback(
+    (doc: FavoriteDoc) => {
+      setAnthologyOpen(false);
+      const key = recentKey(doc);
+      const latest = recentRef.current.find((entry) => recentKey(entry) === key);
+      restoreRecent(latest ?? recentFromFavorite(doc));
+    },
+    [restoreRecent],
+  );
+
+  const closeAnthology = useCallback(() => setAnthologyOpen(false), []);
 
   // A document counts as read once the active tab settles: not on every
   // streamed token, but right after reading stops.
@@ -462,16 +788,21 @@ export default function App() {
   // writing the file on every token.
   useEffect(() => {
     if (!hydrated.current) return;
-    const timer = window.setTimeout(() => saveSession(sessionFrom(tabs, activeId, recent)), 400);
+    const timer = window.setTimeout(
+      () => saveSession(sessionFrom(tabs, activeId, recent, favorites)),
+      400,
+    );
     return () => window.clearTimeout(timer);
-  }, [tabs, activeId, recent]);
+  }, [tabs, activeId, recent, favorites]);
 
   // One last save when the window goes away, for a change made in the last
   // few hundred milliseconds.
   useEffect(() => {
     const flush = () => {
       if (hydrated.current) {
-        saveSession(sessionFrom(tabsRef.current, activeIdRef.current, recentRef.current));
+        saveSession(
+          sessionFrom(tabsRef.current, activeIdRef.current, recentRef.current, favoritesRef.current),
+        );
       }
     };
     window.addEventListener("pagehide", flush);
@@ -577,6 +908,16 @@ export default function App() {
       const id = resultSeq++;
       diag("run", { kind, id });
       console.info("[lamplight] runAction:", kind, { id, textLen: text.length, hasDoc: !!doc });
+      // The model gets the whole paragraph the selection sits in, so a word
+      // or pronoun resolves; the card and its mark keep the selection alone.
+      let context = "";
+      if (kind !== "note") {
+        try {
+          context = paragraphAround(range, text);
+        } catch (err) {
+          console.error("[lamplight] paragraph context failed:", err);
+        }
+      }
       try {
         wrapRange(doc, range, id);
       } catch (err) {
@@ -596,15 +937,23 @@ export default function App() {
         return;
       }
 
-      const card: ResultItem = { id, kind, sourceText: text, prompt, content: "", status: "streaming" };
+      const card: ResultItem = {
+        id,
+        kind,
+        sourceText: text,
+        contextText: context || undefined,
+        prompt,
+        content: "",
+        status: "streaming",
+      };
       setTabs((ts) => ts.map((t) => (t.id === tabId ? { ...t, split: true, results: [...t.results, card] } : t)));
       focusResult(tabId, id);
 
       if (kind === "ask") {
-        const history: Message[] = [{ role: "user", content: askUserTurn(text, prompt ?? "") }];
+        const history: Message[] = [{ role: "user", content: askUserTurn(text, prompt ?? "", undefined, context) }];
         streamResult(tabId, id, kind, (d) => llmAsk(history, d));
       } else {
-        streamResult(tabId, id, kind, (d) => llmTranslate(text, d));
+        streamResult(tabId, id, kind, (d) => llmTranslate(text, context, d));
       }
     },
     [streamResult, focusResult],
@@ -718,7 +1067,15 @@ export default function App() {
     [tabs],
   );
 
+  const favoriteKeys = useMemo(() => new Set(favorites.map((doc) => recentKey(doc))), [favorites]);
+
   const activeTab = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
+
+  /** Choosing a tab leaves any full-area page, so the document shows. */
+  const selectTab = useCallback((id: number) => {
+    setAnthologyOpen(false);
+    setActiveId(id);
+  }, []);
 
   useEffect(() => {
     setAddress(activeTab.url);
@@ -743,11 +1100,13 @@ export default function App() {
   useEffect(() => {
     if (!nativeBar) return;
     const offs = [
+      events.shellAnthology.on(() => setAnthologyOpen((v) => !v)),
       events.shellHistory.on(() => setHistoryOpen((v) => !v)),
       events.shellSettings.on(() => setSettingsOpen(true)),
+      events.shellGuide.on(() => openGuide()),
     ];
     return () => offs.forEach((off) => off());
-  }, []);
+  }, [openGuide]);
 
   return (
     <div className={styles.app} data-sidebar={sidebarOpen ? "open" : "closed"}>
@@ -773,6 +1132,15 @@ export default function App() {
         </form>
         <div className={styles.headerRight}>
           <button
+            className={styles.iconButton + (anthologyOpen ? " " + styles.iconButtonActive : "")}
+            onClick={() => setAnthologyOpen((v) => !v)}
+            title="文选"
+            aria-label="文选"
+            aria-expanded={anthologyOpen}
+          >
+            <BookMarked size={16} strokeWidth={1.8} />
+          </button>
+          <button
             className={styles.iconButton + (historyOpen ? " " + styles.iconButtonActive : "")}
             onClick={() => setHistoryOpen((v) => !v)}
             title="阅读历史"
@@ -797,6 +1165,7 @@ export default function App() {
                 className={styles.iconButton}
                 onClick={() => {
                   const t = makeTab();
+                  setAnthologyOpen(false);
                   setTabs((ts) => [...ts, t]);
                   setActiveId(t.id);
                 }}
@@ -808,19 +1177,17 @@ export default function App() {
             </div>
             <div className={styles.sidebarList}>
               {tabs.map((tab) => (
-                <div
+                <SideTabItem
                   key={tab.id}
-                  data-kind={tab.kind}
-                  data-local={tab.kind === "html" && tab.url.startsWith("/") ? "true" : undefined}
-                  className={styles.sideTab + (tab.id === activeId ? " " + styles.sideTabActive : "")}
-                >
-                  <button className={styles.sideTabButton} onClick={() => setActiveId(tab.id)} title={tab.url}>
-                    <span className={styles.sideTabTitle}>{tab.loading ? "加载中…" : tab.title}</span>
-                  </button>
-                  <button className={styles.sideTabClose} onClick={() => closeTab(tab.id)} title="关闭标签页">
-                    ×
-                  </button>
-                </div>
+                  tab={tab}
+                  active={tab.id === activeId}
+                  onClose={closeTab}
+                  onRename={renameTab}
+                  canFavorite={tab.kind !== "start" && !!tab.url && !isGuideUrl(tab.url)}
+                  favorited={favoriteKeys.has(recentKey(tab))}
+                  onSelect={selectTab}
+                  onToggleFavorite={toggleFavorite}
+                />
               ))}
             </div>
           </aside>
@@ -838,12 +1205,18 @@ export default function App() {
               resultFont={config?.resultFont ?? ""}
               resultFontFallback={config?.resultFontFallback ?? ""}
               resultFontSize={config?.resultFontSize ?? DEFAULT_RESULT_FONT_SIZE}
+              docFont={config?.docFont ?? ""}
+              docFontFallback={config?.docFontFallback ?? ""}
+              docFontSize={clampDocFontSize(config?.docFontSize ?? DEFAULT_DOC_FONT_SIZE)}
+              docWidth={clampDocWidth(config?.docWidth ?? DEFAULT_DOC_WIDTH)}
+              theme={normalizeTheme(config?.theme)}
+              appearance={appearance}
+              codeTheme={config?.codeTheme || "soft"}
               removedResult={removedResult}
               clearedResults={clearedResults}
               onPatch={patchTab}
               onLoadUrl={loadUrl}
-              onOpenPdf={openPdf}
-              onOpenHtml={openLocalHtml}
+              onOpenFile={openDocument}
               recent={recent}
               openKeys={openKeys}
               onOpenRecent={openRecentDoc}
@@ -863,6 +1236,15 @@ export default function App() {
               onFocusHandled={clearFocusedResult}
             />
           ))}
+          {anthologyOpen && (
+            <AnthologyPage
+              favorites={favorites}
+              openKeys={openKeys}
+              onSelect={openFavorite}
+              onRemove={removeFavorite}
+              onClose={closeAnthology}
+            />
+          )}
         </div>
         {historyOpen && (
           <HistoryPanel
@@ -891,6 +1273,168 @@ export default function App() {
   );
 }
 
+/** One tab in the column. A right-click opens a small menu that can collect
+ *  the document in the anthology or rename the tab; the new name lives in
+ *  the tab and the saved session, never in the document's own file. */
+function SideTabItem({
+  tab,
+  active,
+  canFavorite,
+  favorited,
+  onSelect,
+  onClose,
+  onRename,
+  onToggleFavorite,
+}: {
+  tab: Tab;
+  active: boolean;
+  canFavorite: boolean;
+  favorited: boolean;
+  onSelect: (id: number) => void;
+  onClose: (id: number) => void;
+  onRename: (id: number, title: string) => void;
+  onToggleFavorite: (id: number) => void;
+}) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const cancelled = useRef(false);
+
+  useEffect(() => {
+    if (!editing) return;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [editing]);
+
+  // Escape closes the menu wherever the focus is.
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menu]);
+
+  const startRename = () => {
+    cancelled.current = false;
+    setDraft(tab.title);
+    setEditing(true);
+  };
+
+  const commit = () => {
+    if (cancelled.current) return;
+    if (draft.trim()) onRename(tab.id, draft);
+    setEditing(false);
+  };
+
+  // Escape must not commit the draft on the blur that follows.
+  const cancel = () => {
+    cancelled.current = true;
+    setEditing(false);
+  };
+
+  return (
+    <div
+      data-kind={tab.kind}
+      data-format={tab.format === "epub" ? "epub" : undefined}
+      data-local={tab.kind === "html" && tab.url.startsWith("/") ? "true" : undefined}
+      className={styles.sideTab + (active ? " " + styles.sideTabActive : "")}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        // Only a document tab carries a name worth renaming.
+        if (tab.kind === "start") return;
+        onSelect(tab.id);
+        // Keep the menu inside the window, clear of any edge.
+        setMenu({
+          x: Math.max(8, Math.min(e.clientX, window.innerWidth - 168)),
+          y: Math.max(8, Math.min(e.clientY, window.innerHeight - 126)),
+        });
+      }}
+    >
+      {editing ? (
+        <input
+          ref={inputRef}
+          className={styles.sideTabRename}
+          aria-label="重命名标签页"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              cancel();
+            }
+          }}
+        />
+      ) : (
+        <button className={styles.sideTabButton} onClick={() => onSelect(tab.id)} title={tab.url || tab.title}>
+          <span className={styles.sideTabTitle}>{tab.loading ? "加载中…" : tab.title}</span>
+        </button>
+      )}
+      <button className={styles.sideTabClose} onClick={() => onClose(tab.id)} title="关闭标签页">
+        ×
+      </button>
+      {menu && (
+        <>
+          <div
+            className={styles.tabMenuBackdrop}
+            onClick={() => setMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setMenu(null);
+            }}
+          />
+          <div
+            className={styles.tabMenu}
+            role="menu"
+            style={{ left: menu.x, top: menu.y }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {canFavorite && (
+              <button
+                type="button"
+                role="menuitem"
+                data-lp-favorite-toggle=""
+                onClick={() => {
+                  setMenu(null);
+                  onToggleFavorite(tab.id);
+                }}
+              >
+                {favorited ? "取消收藏" : "收藏"}
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenu(null);
+                startRename();
+              }}
+            >
+              重命名
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenu(null);
+                onClose(tab.id);
+              }}
+            >
+              关闭标签页
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function safeHost(url: string): string {
   try {
     return new URL(url).host;
@@ -908,6 +1452,37 @@ function baseName(path: string): string {
   }
 }
 
+/** The badge a document wears in the reading lists. */
+function kindLabel(doc: { kind: string; url: string; format?: string }): string {
+  if (doc.kind === "pdf") return "PDF";
+  if (doc.format === "epub" || /\.epub$/i.test(doc.url)) return "EPUB";
+  if (doc.format === "markdown" || isMarkdownPath(doc.url)) return "MD";
+  return "HTML";
+}
+
+/** markdownName is what a Markdown tab shows as its title: the file name
+ *  without the extension, taken from a local path or a URL's last segment. */
+function markdownName(address: string): string {
+  let name = baseName(address);
+  if (/^https?:\/\//i.test(address)) {
+    try {
+      const segment = new URL(address).pathname.split("/").filter(Boolean).pop() ?? "";
+      name = segment ? decodeURIComponent(segment) : safeHost(address);
+    } catch {
+      // Keep the address's own tail.
+    }
+  }
+  return name.replace(/\.(?:md|markdown|mdown|mkd)$/i, "") || name;
+}
+
+/** localDocumentKind decides how to open a local file from its name. */
+function localDocumentKind(path: string): "pdf" | "epub" | "markdown" | "html" {
+  if (/\.pdf$/i.test(path)) return "pdf";
+  if (/\.epub$/i.test(path)) return "epub";
+  if (isMarkdownPath(path)) return "markdown";
+  return "html";
+}
+
 /** localFilePath reads a typed file path or file: URL, null for a web URL. */
 function localFilePath(input: string): string | null {
   if (input.startsWith("file://")) {
@@ -919,6 +1494,12 @@ function localFilePath(input: string): string | null {
   }
   if (input.startsWith("/") && !input.startsWith("//")) return input;
   return null;
+}
+
+/** historyMatches reports whether the title a record shows mentions the
+ *  query; documents without a title are searched by their file name. */
+function historyMatches(doc: RecentDoc, needle: string): boolean {
+  return (doc.title || baseName(doc.url)).toLowerCase().includes(needle);
 }
 
 /** timeAgo words a timestamp for the recent list. */
@@ -944,12 +1525,19 @@ interface TabContentProps {
   resultFont: string;
   resultFontFallback: string;
   resultFontSize: number;
+  docFont: string;
+  docFontFallback: string;
+  docFontSize: number;
+  docWidth: number;
+  /** The appearance choice; the document iframes paint themselves with it. */
+  theme: ThemeId;
+  appearance: Appearance;
+  codeTheme: string;
   removedResult: { id: number; ts: number } | null;
   clearedResults: { ts: number } | null;
   onPatch: (tabId: number, patch: Partial<Tab>) => void;
   onLoadUrl: (tabId: number, url: string) => void;
-  onOpenPdf: (tabId: number) => void;
-  onOpenHtml: (tabId: number) => void;
+  onOpenFile: (tabId: number) => void;
   recent: RecentDoc[];
   openKeys: Set<string>;
   onOpenRecent: (tabId: number, doc: RecentDoc) => void;
@@ -979,8 +1567,7 @@ function TabContent(props: TabContentProps) {
         {tab.kind === "start" ? (
           <StartView
             tabId={tab.id}
-            onOpenPdf={props.onOpenPdf}
-            onOpenHtml={props.onOpenHtml}
+            onOpenFile={props.onOpenFile}
             recent={props.recent}
             openKeys={props.openKeys}
             onOpenRecent={(doc) => props.onOpenRecent(tab.id, doc)}
@@ -997,6 +1584,13 @@ function TabContent(props: TabContentProps) {
                   onDocumentAction={docAction}
                   zoom={tab.zoom}
                   onZoom={(z) => props.onPatch(tab.id, { zoom: clampZoom(z) })}
+                  codeTheme={props.codeTheme}
+                  docFont={props.docFont}
+                  docFontFallback={props.docFontFallback}
+                  docFontSize={props.docFontSize}
+                  docWidth={props.docWidth}
+                  theme={props.theme}
+                  appearance={props.appearance}
                   activeResult={props.activeResult}
                   scrollTo={props.scrollTo}
                   onFocusResult={(id) => props.onFocusResult(tab.id, id)}
@@ -1115,16 +1709,14 @@ function Divider({ tab, onPatch }: { tab: Tab; onPatch: (tabId: number, patch: P
 
 function StartView({
   tabId,
-  onOpenPdf,
-  onOpenHtml,
+  onOpenFile,
   recent,
   openKeys,
   onOpenRecent,
   onRemoveRecent,
 }: {
   tabId: number;
-  onOpenPdf: (tabId: number) => void;
-  onOpenHtml: (tabId: number) => void;
+  onOpenFile: (tabId: number) => void;
   recent: RecentDoc[];
   openKeys: Set<string>;
   onOpenRecent: (doc: RecentDoc) => void;
@@ -1134,15 +1726,13 @@ function StartView({
   return (
     <div className={styles.start}>
       <h1 className={styles.startTitle}>青灯伴读</h1>
-      <p className={styles.startSub}>阅读网页、本地 HTML 与 PDF，划选文字即可翻译、提问或写标记；右键文档可处理整篇正文</p>
+      <p className={styles.startSub}>阅读网页、本地 HTML / Markdown / EPUB 与 PDF，划选文字即可翻译、提问或写标记；右键文档可处理整篇正文</p>
       <div className={styles.startActions}>
-        <Button type="button" variant="secondary" onClick={() => onOpenPdf(tabId)}>
-          打开 PDF 文件
-        </Button>
-        <Button type="button" variant="secondary" onClick={() => onOpenHtml(tabId)}>
-          打开 HTML 文件
+        <Button type="button" variant="secondary" onClick={() => onOpenFile(tabId)}>
+          打开文件
         </Button>
       </div>
+      <p className={styles.startHint}>也可以把 PDF / EPUB / HTML / Markdown 文件拖进窗口直接打开</p>
       {items.length > 0 && (
         <section className={styles.recent}>
           <h2 className={styles.recentTitle}>最近阅读</h2>
@@ -1157,7 +1747,7 @@ function StartView({
                     onClick={() => onOpenRecent(doc)}
                     title={doc.url}
                   >
-                    <span className={styles.recentKind}>{doc.kind === "pdf" ? "PDF" : "HTML"}</span>
+                    <span className={styles.recentKind}>{kindLabel(doc)}</span>
                     <span className={styles.recentName}>{doc.title || doc.url}</span>
                     <span className={styles.recentMeta}>
                       {doc.results.length > 0 ? `${doc.results.length} 条 · ` : ""}
@@ -1200,12 +1790,24 @@ function HistoryPanel({
   onRemove: (doc: RecentDoc) => void;
   onClose: () => void;
 }) {
-  const items = useMemo(() => [...recent].sort((a, b) => b.updatedAt - a.updatedAt), [recent]);
+  const [query, setQuery] = useState("");
+  // With nothing left to search, the field goes away; drop its text too.
+  useEffect(() => {
+    if (recent.length === 0) setQuery("");
+  }, [recent.length]);
+  const needle = query.trim().toLowerCase();
+  const items = useMemo(() => {
+    const sorted = [...recent].sort((a, b) => b.updatedAt - a.updatedAt);
+    return needle ? sorted.filter((doc) => historyMatches(doc, needle)) : sorted;
+  }, [recent, needle]);
   return (
     <aside className={styles.history} aria-label="阅读历史">
       <header className={styles.historyHeader}>
         <span className={styles.historyTitle}>
-          阅读历史{items.length > 0 ? ` · ${items.length}` : ""}
+          阅读历史
+          {recent.length > 0
+            ? ` · ${needle ? `${items.length}/${recent.length}` : recent.length}`
+            : ""}
         </span>
         <button
           className={styles.historyClose}
@@ -1216,8 +1818,46 @@ function HistoryPanel({
           ×
         </button>
       </header>
-      {items.length === 0 ? (
+      {recent.length > 0 && (
+        <div className={styles.historySearch}>
+          <Search
+            className={styles.historySearchIcon}
+            size={13}
+            strokeWidth={1.8}
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            className={styles.historySearchInput}
+            aria-label="搜索阅读历史"
+            placeholder="搜索文档标题"
+            spellCheck={false}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query) {
+                e.stopPropagation();
+                setQuery("");
+              }
+            }}
+          />
+          {query && (
+            <button
+              type="button"
+              className={styles.historySearchClear}
+              onClick={() => setQuery("")}
+              title="清除搜索"
+              aria-label="清除搜索"
+            >
+              ×
+            </button>
+          )}
+        </div>
+      )}
+      {recent.length === 0 ? (
         <p className={styles.historyEmpty}>还没有阅读记录。打开过的文档会按时间列在这里。</p>
+      ) : items.length === 0 ? (
+        <p className={styles.historyEmpty}>没有匹配「{query.trim()}」的阅读记录。</p>
       ) : (
         <ul className={styles.historyList}>
           {items.map((doc) => {
@@ -1232,7 +1872,7 @@ function HistoryPanel({
                   title={doc.url}
                 >
                   <span className={styles.historyRow}>
-                    <span className={styles.historyKind}>{doc.kind === "pdf" ? "PDF" : "HTML"}</span>
+                    <span className={styles.historyKind}>{kindLabel(doc)}</span>
                     <span className={styles.historyName}>{doc.title || baseName(doc.url)}</span>
                     {open && <span className={styles.historyOpenDot} title="已在标签页中打开" />}
                   </span>
@@ -1258,5 +1898,103 @@ function HistoryPanel({
         </ul>
       )}
     </aside>
+  );
+}
+
+/** The anthology page: documents the reader collected from a tab's menu,
+ *  kept for another sitting. A click opens one; × takes it out again. */
+function AnthologyPage({
+  favorites,
+  openKeys,
+  onSelect,
+  onRemove,
+  onClose,
+}: {
+  favorites: FavoriteDoc[];
+  openKeys: Set<string>;
+  onSelect: (doc: FavoriteDoc) => void;
+  onRemove: (doc: FavoriteDoc) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const items = useMemo(
+    () => [...favorites].sort((a, b) => b.favoritedAt - a.favoritedAt),
+    [favorites],
+  );
+
+  return (
+    <section className={styles.anthology} aria-label="文选">
+      <div className={styles.anthologyInner}>
+        <header className={styles.anthologyHeader}>
+          <div>
+            <h1 className={styles.anthologyTitle}>文选</h1>
+            <p className={styles.anthologySub}>
+              {items.length > 0 ? `收藏了 ${items.length} 篇文档` : "收藏的文档会出现在这里"}
+            </p>
+          </div>
+          <button
+            type="button"
+            className={styles.anthologyClose}
+            onClick={onClose}
+            title="关闭文选"
+            aria-label="关闭文选"
+          >
+            ×
+          </button>
+        </header>
+        {items.length === 0 ? (
+          <div className={styles.anthologyEmpty}>
+            <p className={styles.anthologyEmptyTitle}>还没有收藏的文档</p>
+            <p className={styles.anthologyEmptyHint}>
+              在左侧标签页的标题上右键，选择「收藏」，文档就会留在这里，方便以后继续阅读。
+            </p>
+          </div>
+        ) : (
+          <ul className={styles.anthologyList}>
+            {items.map((doc) => {
+              const open = openKeys.has(recentKey(doc));
+              return (
+                <li key={recentKey(doc)} className={styles.anthologyRowItem}>
+                  <button
+                    type="button"
+                    data-lp-anthology-item=""
+                    className={styles.anthologyItem}
+                    onClick={() => onSelect(doc)}
+                    title={doc.url}
+                  >
+                    <span className={styles.anthologyKind}>{kindLabel(doc)}</span>
+                    <span className={styles.anthologyText}>
+                      <span className={styles.anthologyName}>{doc.title || baseName(doc.url)}</span>
+                      <span className={styles.anthologyMeta}>
+                        {doc.results.length > 0 ? `${doc.results.length} 条结果 · ` : ""}
+                        {doc.source === "file" ? "本地文件" : safeHost(doc.url)}
+                        {` · 收藏于 ${timeAgo(doc.favoritedAt)}`}
+                        {open ? " · 已在标签页中打开" : ""}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.anthologyRemove}
+                    onClick={() => onRemove(doc)}
+                    title="取消收藏"
+                    aria-label="取消收藏"
+                  >
+                    ×
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </section>
   );
 }

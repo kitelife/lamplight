@@ -5,8 +5,31 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>青灯伴读</title>
     <script>
-      // Follow the system appearance before first paint to avoid a flash.
-      document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      // Follow the reader's last theme choice before first paint, so a flavor
+      // does not flash the app's own palette. The config arrives a moment
+      // later and settles the choice; this only covers the gap.
+      (function () {
+        var flavors = {
+          xuanmo: "dark",
+          "xuanmo-dimmed": "dark",
+          xuanzhi: "light",
+          "xuanzhi-dimmed": "light",
+          canghai: "dark",
+          qingci: "light"
+        };
+        var theme = "auto";
+        try {
+          theme = localStorage.getItem("lamplight.theme") || "auto";
+        } catch (e) {}
+        var known = Object.prototype.hasOwnProperty.call(flavors, theme);
+        var root = document.documentElement;
+        root.dataset.theme = known
+          ? flavors[theme]
+          : matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light";
+        if (known) root.dataset.flavor = theme;
+      })();
     </script>
   </head>
   <body>

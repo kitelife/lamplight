@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
@@ -42,10 +43,22 @@ type Message struct {
 	Content string `json:"content"`
 }
 
-// Translate renders the English text into Chinese, streaming the result.
-func (l *LLM) Translate(ctx context.Context, text string, out *mygo.Channel[string]) error {
-	const system = "You are a professional translator. Translate the user's English text into natural, fluent Simplified Chinese. Output only the translation. Keep the original paragraph structure. Do not add explanations, notes or the original text."
-	return l.completeText(ctx, system, "Translate this text into Chinese:\n\n"+text, out)
+// diagramRules is added to the system prompt of the ask and follow-up
+// conversations. The reader draws a mermaid or SVG fence as a diagram, so a
+// drawing must arrive as one of those sources rather than as text.
+const diagramRules = " If a diagram helps, never draw it with ASCII art, box-drawing characters or a plain-text sketch. Choose mermaid for flowcharts, sequence, class, state, ER, Gantt and other node-and-edge diagrams, and inline SVG for free-form or precise layouts. Output the drawing directly as its source in a fenced code block — ```mermaid or ```svg — never as a description of it."
+
+// Translate renders the selected English text into Chinese, streaming the
+// result. context is the paragraph the selection sat in: it helps resolve
+// pronouns and ambiguous words, but it is never translated itself.
+func (l *LLM) Translate(ctx context.Context, text, context string, out *mygo.Channel[string]) error {
+	const system = "You are a professional translator. The user gives a selected passage and may also give the paragraph it sits in as context. Translate only the selected passage into natural, fluent Simplified Chinese. Use the surrounding paragraph only to resolve meaning, pronouns and tone; never translate, quote or repeat it. Output only the translation. Keep the original paragraph structure. Do not add explanations, notes or the original text."
+	user := "Selected text:\n\n" + text
+	if context = strings.TrimSpace(context); context != "" {
+		user += "\n\nSurrounding paragraph (context only; do not translate it):\n\n" + context
+	}
+	user += "\n\nTranslate the selected text into Chinese."
+	return l.completeText(ctx, system, user, out)
 }
 
 // TranslateDocument translates the main body of a whole document. The model
@@ -58,7 +71,7 @@ func (l *LLM) TranslateDocument(ctx context.Context, text string, out *mygo.Chan
 
 // AskDocument answers a question about the main body of a whole document.
 func (l *LLM) AskDocument(ctx context.Context, question, text string, out *mygo.Channel[string]) error {
-	const system = "You are a helpful reading assistant. The user gives the visible text of a web page or PDF and a question. First identify the main article body, ignoring navigation, menus, advertisements, sidebars, footers, comments and other boilerplate, then answer the question based on that content. If the answer is not in the document, say so plainly. Answer precisely and concisely, in the language of the question."
+	const system = "You are a helpful reading assistant. The user gives the visible text of a web page or PDF and a question. First identify the main article body, ignoring navigation, menus, advertisements, sidebars, footers, comments and other boilerplate, then answer the question based on that content. If the answer is not in the document, say so plainly. Answer precisely and concisely, in the language of the question." + diagramRules
 	return l.completeText(ctx, system, "Question:\n\n"+question+"\n\nDocument text:\n\n"+text, out)
 }
 
@@ -66,7 +79,7 @@ func (l *LLM) AskDocument(ctx context.Context, question, text string, out *mygo.
 // The history is the whole conversation so far: its first user turn carries
 // the selected text and the question, every later user turn a follow-up.
 func (l *LLM) Ask(ctx context.Context, history []Message, out *mygo.Channel[string]) error {
-	const system = "You are a helpful reading assistant. The conversation starts from a selected passage or the main body of the document; later user turns are follow-up questions about the same content. Answer precisely and concisely. Respond in the language of the user's prompt."
+	const system = "You are a helpful reading assistant. The conversation starts from a selected passage or the main body of the document; the first user turn may also carry the paragraph the selection sits in as context. Use that paragraph only to understand the selected passage, never translate or quote it unless asked. Later user turns are follow-up questions about the same content. Answer precisely and concisely. Respond in the language of the user's prompt." + diagramRules
 	msgs, err := normalizeHistory(history)
 	if err != nil {
 		return err
@@ -157,6 +170,8 @@ func (l *LLM) logoscode(ctx context.Context, cfg LogoscodeConfig, prompt string,
 		return err
 	}
 	args := []string{"run", "--format", "json"}
+	// The reader's extra flags go before the prompt, which must stay last.
+	args = append(args, splitArgs(cfg.ExtraArgs)...)
 	if cfg.Model != "" {
 		args = append(args, "-m", cfg.Model)
 	}
@@ -197,6 +212,49 @@ func (l *LLM) logoscode(ctx context.Context, cfg LogoscodeConfig, prompt string,
 		return fmt.Errorf("logoscode 执行失败: %w", waitErr)
 	}
 	return nil
+}
+
+// splitArgs splits the reader's extra CLI flags into arguments the way a
+// shell would: spaces separate them, single or double quotes keep a value
+// together, and a backslash escapes the next character.
+func splitArgs(s string) []string {
+	var args []string
+	var word strings.Builder
+	inWord := false
+	var quote rune
+	escaped := false
+	for _, r := range s {
+		switch {
+		case escaped:
+			word.WriteRune(r)
+			escaped = false
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else if r == '\\' && quote == '"' {
+				escaped = true
+			} else {
+				word.WriteRune(r)
+			}
+		case r == '\\':
+			escaped, inWord = true, true
+		case r == '\'' || r == '"':
+			quote, inWord = r, true
+		case unicode.IsSpace(r):
+			if inWord {
+				args = append(args, word.String())
+				word.Reset()
+				inWord = false
+			}
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	if inWord {
+		args = append(args, word.String())
+	}
+	return args
 }
 
 // scanLogoscode reads the CLI's JSONL output and forwards text deltas.

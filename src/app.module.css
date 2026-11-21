@@ -138,6 +138,60 @@
   white-space: nowrap;
 }
 
+/* Renaming a tab in place: the title span gives way to this field. */
+.sideTabRename {
+  flex: 1;
+  min-width: 0;
+  margin: 2px 0 2px 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--accent-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+/* The tab's right-click menu. */
+.tabMenuBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 39;
+}
+
+.tabMenu {
+  position: fixed;
+  z-index: 40;
+  min-width: 152px;
+  padding: 6px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-floating);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tabMenu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.tabMenu button:hover {
+  background: var(--surface-muted);
+}
+
 .sideTabClose {
   flex: none;
   border: 0;
@@ -188,6 +242,17 @@
 
 .sideTabActive[data-kind="html"][data-local="true"] {
   background: rgb(13 184 121 / 0.2);
+}
+
+/* An EPUB tab's block gets its own tint, distinct from both a web page and
+ * a local HTML file. It is placed after those rules so it wins on a local
+ * book tab. */
+.sideTab[data-kind="html"][data-format="epub"] {
+  background: rgb(119 71 255 / 0.1);
+}
+
+.sideTabActive[data-kind="html"][data-format="epub"] {
+  background: rgb(119 71 255 / 0.2);
 }
 
 .sideTabActive[data-kind="pdf"] {
@@ -299,7 +364,7 @@
   width: 100%;
   height: 100%;
   border: 0;
-  background: #fff;
+  background: var(--background);
 }
 
 .pdfPane {
@@ -892,13 +957,30 @@
   border-radius: 6px;
 }
 
+/* An SVG diagram rides in an <img> (see svg-embed): keep it on its own line,
+   inside the card's width. The class comes from the rendered markup, so it
+   is global rather than a CSS-modules name. */
+.cardRich img:global(.lpSvg) {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  margin: 8px 0;
+}
+
+/* A diagram drawn for a light page has dark strokes; flip it for the dark
+   theme the way a Graphviz document does. */
+:root[data-theme="dark"] .cardRich img:global(.lpSvg) {
+  filter: invert(1) hue-rotate(180deg);
+}
+
 .cardRich hr {
   border: 0;
   border-top: 1px solid var(--border);
 }
 
 /* Display math ($$…$$) gets some air; KaTeX's own CSS does the rest. */
-.cardRich .katex-display {
+.cardRich :global(.katex-display) {
   margin: 10px 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -906,7 +988,7 @@
 }
 
 /* A mermaid diagram: centered, on its own scroll strip if it is wide. */
-.cardRich .lpMermaid {
+.cardRich :global(.lpMermaid) {
   margin: 8px 0;
   padding: 12px 8px;
   border: 1px solid var(--border-subtle);
@@ -916,7 +998,7 @@
   text-align: center;
 }
 
-.cardRich .lpMermaid svg {
+.cardRich :global(.lpMermaid) svg {
   max-width: 100%;
   height: auto;
 }
@@ -1070,8 +1152,15 @@
 
 .startActions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
+}
+
+.startHint {
+  margin: 12px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .recent {
@@ -1214,6 +1303,64 @@
   font-size: 13px;
 }
 
+.historySearch {
+  flex: none;
+  position: relative;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.historySearchIcon {
+  position: absolute;
+  top: 50%;
+  left: 20px;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.historySearchInput {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 12px;
+  color: var(--foreground);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 28px;
+}
+
+.historySearchInput::placeholder {
+  color: var(--text-muted);
+}
+
+.historySearchInput:focus {
+  outline: 2px solid var(--accent-subtle);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+
+.historySearchClear {
+  position: absolute;
+  top: 50%;
+  right: 16px;
+  transform: translateY(-50%);
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.historySearchClear:hover {
+  background: var(--border-subtle);
+  color: var(--foreground);
+}
+
 .historyClose {
   border: 0;
   background: none;
@@ -1322,6 +1469,185 @@
   padding-left: 42px;
 }
 
+/* Anthology page: documents collected from a tab's menu. It covers the
+ * reading area, so the tab column stays visible beside it. */
+
+.anthology {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  overflow-y: auto;
+  background: var(--background);
+  animation: lpAnthologyIn 160ms ease-out;
+}
+
+@keyframes lpAnthologyIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anthology {
+    animation: none;
+  }
+}
+
+.anthologyInner {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 48px 32px 64px;
+}
+
+.anthologyHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 10px;
+}
+
+.anthologyTitle {
+  margin: 0;
+  font-size: 26px;
+  letter-spacing: -0.02em;
+}
+
+.anthologySub {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.anthologyClose {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 22px;
+  line-height: 1;
+  padding: 2px 8px;
+  border-radius: 8px;
+}
+
+.anthologyClose:hover {
+  background: var(--surface-muted);
+  color: var(--foreground);
+}
+
+.anthologyEmpty {
+  padding: 56px 8px;
+  text-align: center;
+}
+
+.anthologyEmptyTitle {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.anthologyEmptyHint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.anthologyList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.anthologyRowItem {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.anthologyItem {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.anthologyItem:hover {
+  background: var(--surface-muted);
+  border-color: var(--border-subtle);
+}
+
+.anthologyKind {
+  flex: none;
+  min-width: 40px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.anthologyText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.anthologyName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.anthologyMeta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.anthologyRemove {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.anthologyRemove:hover {
+  background: var(--surface-muted);
+  color: var(--foreground);
+}
+
 /* Settings modal */
 
 .modalBackdrop {
@@ -1381,6 +1707,12 @@
   color: var(--text-muted);
   font-size: 12px;
   margin: 0;
+}
+
+.proxyHeadActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .engineOptions {
@@ -1489,6 +1821,96 @@
   margin-top: 12px;
 }
 
+.docFontGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+  margin-top: 12px;
+}
+
+.themeGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.themeCard {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-muted);
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.themeCard:hover {
+  border-color: var(--border-strong);
+}
+
+.themeCardActive {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.themePreview {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 40px;
+  padding: 0 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+}
+
+.themePreviewMark {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+
+.themeName {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.themeHint {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.docWidthRow {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 14px;
+}
+
+.docWidthRange {
+  grid-column: span 2;
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.docWidthValue {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.docWidthHint {
+  grid-column: span 2;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .resultTypeGrid > :last-child {
   grid-column: span 2;
   max-width: 160px;
@@ -1511,8 +1933,12 @@
 
 .proxyError {
   margin: 8px 0 0;
-  color: #c0392b;
+  color: var(--danger);
   font-size: 12px;
+}
+
+.providerSection {
+  margin-bottom: 16px;
 }
 
 .providerList {
@@ -1565,7 +1991,7 @@
 .modalFooter {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   margin-top: 14px;
 }
 

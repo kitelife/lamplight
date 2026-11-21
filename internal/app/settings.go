@@ -34,6 +34,9 @@ type LogoscodeConfig struct {
 	Command string `json:"command"`
 	// Model is passed as -m (provider/model); "" lets logoscode choose.
 	Model string `json:"model"`
+	// ExtraArgs are additional flags for `logoscode run`, before the prompt,
+	// such as "--attach http://localhost:4096".
+	ExtraArgs string `json:"extraArgs"`
 }
 
 // Config is the application configuration.
@@ -56,9 +59,24 @@ type Config struct {
 	ResultFontFallback string `json:"resultFontFallback"`
 	// ResultFontSize is the body size of a reading-assistant block, in px.
 	ResultFontSize int `json:"resultFontSize"`
+	// DocFont is the face a Markdown or EPUB document's body is rendered
+	// in; "" keeps the reader's own font.
+	DocFont string `json:"docFont"`
+	// DocFontFallback is tried after DocFont, so a Chinese face can cover
+	// what an English face lacks.
+	DocFontFallback string `json:"docFontFallback"`
+	// DocFontSize is the body size of a Markdown or EPUB document, in px.
+	DocFontSize int `json:"docFontSize"`
+	// DocWidth is the width of a Markdown document's body column, in px.
+	DocWidth int `json:"docWidth"`
 	// CodeTheme is the color theme of a code block in an answer; "soft",
 	// "okaidia" or "github".
 	CodeTheme string `json:"codeTheme"`
+	// Theme is the appearance of the app and its documents; "auto" follows
+	// the system with the app's own palette, while "xuanmo",
+	// "xuanmo-dimmed", "xuanzhi", "xuanzhi-dimmed", "canghai" and "qingci"
+	// are the Inkstone flavors.
+	Theme string `json:"theme"`
 }
 
 // The reading assistant's body size, kept in the range its setting offers.
@@ -67,6 +85,56 @@ const (
 	minResultFontSize     = 10
 	maxResultFontSize     = 24
 )
+
+// The Markdown and EPUB body size, kept in the range its setting offers.
+const (
+	defaultDocFontSize = 16
+	minDocFontSize     = 12
+	maxDocFontSize     = 30
+)
+
+// The Markdown body column, kept in the range its setting offers.
+const (
+	defaultDocWidth = 760
+	minDocWidth     = 600
+	maxDocWidth     = 1800
+)
+
+// The app appearances, plus the six Inkstone flavors.
+const (
+	// ThemeAuto follows the system with the app's own light/dark palette.
+	ThemeAuto = "auto"
+	// ThemeXuanmo is the dark ink flavor.
+	ThemeXuanmo = "xuanmo"
+	// ThemeXuanmoDimmed is the muted dark ink flavor.
+	ThemeXuanmoDimmed = "xuanmo-dimmed"
+	// ThemeXuanzhi is the warm paper light flavor.
+	ThemeXuanzhi = "xuanzhi"
+	// ThemeXuanzhiDimmed is the aged-paper light flavor.
+	ThemeXuanzhiDimmed = "xuanzhi-dimmed"
+	// ThemeCanghai is the deep-sea dark flavor.
+	ThemeCanghai = "canghai"
+	// ThemeQingci is the celadon light flavor.
+	ThemeQingci = "qingci"
+)
+
+var knownThemes = map[string]bool{
+	ThemeAuto:          true,
+	ThemeXuanmo:        true,
+	ThemeXuanmoDimmed:  true,
+	ThemeXuanzhi:       true,
+	ThemeXuanzhiDimmed: true,
+	ThemeCanghai:       true,
+	ThemeQingci:        true,
+}
+
+// normalizeTheme maps an unknown or empty appearance to auto.
+func normalizeTheme(theme string) string {
+	if knownThemes[strings.TrimSpace(theme)] {
+		return strings.TrimSpace(theme)
+	}
+	return ThemeAuto
+}
 
 // The code highlight themes a reading-assistant block may wear.
 const (
@@ -99,7 +167,10 @@ func defaultConfig() Config {
 		ActiveIndex:    0,
 		Proxy:          ProxyConfig{Mode: proxySystem},
 		ResultFontSize: defaultResultFontSize,
+		DocFontSize:    defaultDocFontSize,
+		DocWidth:       defaultDocWidth,
 		CodeTheme:      CodeThemeSoft,
+		Theme:          ThemeAuto,
 	}
 }
 
@@ -108,6 +179,8 @@ func defaultConfig() Config {
 func normalizeResultType(cfg *Config) {
 	cfg.ResultFont = strings.TrimSpace(cfg.ResultFont)
 	cfg.ResultFontFallback = strings.TrimSpace(cfg.ResultFontFallback)
+	cfg.DocFont = strings.TrimSpace(cfg.DocFont)
+	cfg.DocFontFallback = strings.TrimSpace(cfg.DocFontFallback)
 	if cfg.ResultFontSize <= 0 {
 		cfg.ResultFontSize = defaultResultFontSize
 	}
@@ -116,6 +189,35 @@ func normalizeResultType(cfg *Config) {
 	}
 	if cfg.ResultFontSize > maxResultFontSize {
 		cfg.ResultFontSize = maxResultFontSize
+	}
+}
+
+// normalizeDocFontSize keeps the document body size readable, so a
+// hand-edited or old settings file cannot leave it microscopic or oversized.
+func normalizeDocFontSize(cfg *Config) {
+	if cfg.DocFontSize <= 0 {
+		cfg.DocFontSize = defaultDocFontSize
+	}
+	if cfg.DocFontSize < minDocFontSize {
+		cfg.DocFontSize = minDocFontSize
+	}
+	if cfg.DocFontSize > maxDocFontSize {
+		cfg.DocFontSize = maxDocFontSize
+	}
+}
+
+// normalizeDocWidth keeps the Markdown body column a comfortable reading
+// width, so a hand-edited or old settings file cannot stretch it past the
+// screen or squeeze it to a sliver.
+func normalizeDocWidth(cfg *Config) {
+	if cfg.DocWidth <= 0 {
+		cfg.DocWidth = defaultDocWidth
+	}
+	if cfg.DocWidth < minDocWidth {
+		cfg.DocWidth = minDocWidth
+	}
+	if cfg.DocWidth > maxDocWidth {
+		cfg.DocWidth = maxDocWidth
 	}
 }
 
@@ -165,13 +267,17 @@ func (s *Settings) load() error {
 		s.cfg.Engine = normalizeEngine(s.cfg.Engine)
 		s.cfg.Logoscode.Command = strings.TrimSpace(s.cfg.Logoscode.Command)
 		s.cfg.Logoscode.Model = strings.TrimSpace(s.cfg.Logoscode.Model)
+		s.cfg.Logoscode.ExtraArgs = strings.TrimSpace(s.cfg.Logoscode.ExtraArgs)
 		// A logoscode-only configuration carries no providers on purpose.
 		if s.cfg.Engine == EngineProvider && len(s.cfg.Providers) == 0 {
 			s.cfg = defaultConfig()
 		}
 		s.cfg.Proxy = normalizeProxy(s.cfg.Proxy)
 		normalizeResultType(&s.cfg)
+		normalizeDocFontSize(&s.cfg)
+		normalizeDocWidth(&s.cfg)
 		s.cfg.CodeTheme = normalizeCodeTheme(s.cfg.CodeTheme)
+		s.cfg.Theme = normalizeTheme(s.cfg.Theme)
 	})
 	return s.err
 }
@@ -194,6 +300,7 @@ func (s *Settings) Save(cfg Config) error {
 	cfg.Engine = normalizeEngine(cfg.Engine)
 	cfg.Logoscode.Command = strings.TrimSpace(cfg.Logoscode.Command)
 	cfg.Logoscode.Model = strings.TrimSpace(cfg.Logoscode.Model)
+	cfg.Logoscode.ExtraArgs = strings.TrimSpace(cfg.Logoscode.ExtraArgs)
 	if cfg.Engine == EngineProvider && len(cfg.Providers) == 0 {
 		return errors.New("至少需要一个服务商")
 	}
@@ -202,7 +309,10 @@ func (s *Settings) Save(cfg Config) error {
 	}
 	cfg.Proxy = normalizeProxy(cfg.Proxy)
 	normalizeResultType(&cfg)
+	normalizeDocFontSize(&cfg)
+	normalizeDocWidth(&cfg)
 	cfg.CodeTheme = normalizeCodeTheme(cfg.CodeTheme)
+	cfg.Theme = normalizeTheme(cfg.Theme)
 	if err := validateProxy(cfg.Proxy); err != nil {
 		return err
 	}

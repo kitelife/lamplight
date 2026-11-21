@@ -22,6 +22,11 @@ import styles from "./app.module.css";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
+// CJK PDFs often use predefined CMaps (e.g. Adobe-GB1) without embedding them;
+// pdf.js cannot load such a font unless it can fetch the CMap, and then draws
+// no glyphs for it at all. vite.config.ts ships the copies under /pdfjs/.
+const PDFJS_DATA = new URL("pdfjs/", document.baseURI).href;
+
 interface Props {
   tab: Tab;
   onAction: (kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) => void;
@@ -113,7 +118,12 @@ export function PdfView({
     setExtractError("");
     setError("");
     setTextInfo("unknown");
-    const task = pdfjs.getDocument({ data: base64ToBytes(tab.pdf.data) });
+    const task = pdfjs.getDocument({
+      data: base64ToBytes(tab.pdf.data),
+      cMapUrl: `${PDFJS_DATA}cmaps/`,
+      cMapPacked: true,
+      standardFontDataUrl: `${PDFJS_DATA}standard_fonts/`,
+    });
     let alive = true;
     task.promise.then(
       (doc) => alive && setPdf(doc),
@@ -195,6 +205,7 @@ export function PdfView({
         div.style.width = `${Math.floor(viewport.width)}px`;
         div.style.height = `${Math.floor(viewport.height)}px`;
         div.dataset.page = String(num);
+        div.dataset.lpPdfPage = "";
         pane.appendChild(div);
         io.observe(div);
       }

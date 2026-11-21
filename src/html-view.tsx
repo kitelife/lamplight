@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { diag } from "@/diag";
+import { renderGraphvizInDocument } from "@/graphviz";
+import { highlightCodeBlocks } from "@/prism";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
 import {
   markTextInDoc,
@@ -15,7 +17,28 @@ import { documentText } from "@/doc-text";
 import { SelectionToolbar } from "@/selection-toolbar";
 import type { Tab } from "@/types";
 import { clampZoom, wheelZoom } from "@/zoom";
+import { fontFamilyCss } from "@/result-font";
+import { clampDocWidth } from "@/doc-width";
+import { clampDocFontSize } from "@/doc-font";
+import type { Appearance, ThemeId } from "@/theme";
 import styles from "./app.module.css";
+
+/** The Prism variables a flavor's syntax colors replace (the "soft" set). */
+const CODE_TOKENS = [
+  "plain",
+  "comment",
+  "punctuation",
+  "keyword",
+  "string",
+  "number",
+  "function",
+  "class",
+  "tag",
+  "attr",
+  "regex",
+  "deleted",
+  "inserted",
+] as const;
 
 interface Props {
   tab: Tab;
@@ -27,6 +50,18 @@ interface Props {
   /** Document zoom, 1 = 100%. */
   zoom: number;
   onZoom: (zoom: number) => void;
+  /** The Prism palette a Markdown document's code blocks wear. */
+  codeTheme: string;
+  /** The face configured for Markdown and EPUB document bodies. */
+  docFont: string;
+  docFontFallback: string;
+  /** The body size configured for Markdown and EPUB documents, in px. */
+  docFontSize: number;
+  /** The body column width configured for Markdown documents, in px. */
+  docWidth: number;
+  /** The reader's theme choice and the appearance it resolves to. */
+  theme: ThemeId;
+  appearance: Appearance;
   /** The result to highlight in the document, on hover or activation. */
   activeResult: number | null;
   /** Scroll this result's mark into view when the signal changes. */
@@ -82,11 +117,18 @@ export function HtmlView({
   onDocumentAction,
   zoom,
   onZoom,
+  codeTheme,
   activeResult,
   scrollTo,
   onFocusResult,
   removedResult,
   clearedResults,
+  docFont,
+  docFontFallback,
+  docFontSize,
+  docWidth,
+  theme,
+  appearance,
 }: Props) {
   const paneRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -283,6 +325,67 @@ export function HtmlView({
     else doc.documentElement.style.setProperty("zoom", String(zoom));
   }, [zoom, docReady, frameLoaded, tab.html, frameMode]);
 
+  // A Markdown or EPUB document's body wears the font and size configured
+  // for it. The page was rendered and cached without these choices, so they
+  // ride in as a style the frame receives after load and follows later
+  // changes.
+  useEffect(() => {
+    if (docReady !== true) return;
+    if (tab.format !== "markdown" && tab.format !== "epub") return;
+    const doc = iframeRef.current?.contentDocument;
+    const head = doc?.head;
+    if (!doc || !head) return;
+    const id = "lp-doc-font-style";
+    let style = doc.getElementById(id);
+    if (!style || style.tagName !== "STYLE") {
+      style?.remove();
+      style = doc.createElement("style");
+      style.id = id;
+      head.appendChild(style);
+    }
+    const family = fontFamilyCss(docFont, docFontFallback);
+    const size = clampDocFontSize(docFontSize);
+    // The size is placed on html, body and the EPUB article so that text
+    // inheriting relative sizes follows the reader's choice even when the
+    // book's own stylesheet declares an absolute size.
+    let css = `
+      html { font-size: ${size}px; }
+      body { font-size: ${size}px !important; }
+      .lp-epub { font-size: ${size}px !important; }
+    `;
+    if (family) {
+      css += `
+        body { font-family: ${family}; }
+        .lp-epub, .lp-epub * { font-family: ${family} !important; }
+        .lp-epub code, .lp-epub code *, .lp-epub pre, .lp-epub pre *,
+        .lp-epub kbd, .lp-epub kbd *, .lp-epub samp, .lp-epub samp * {
+          font-family: "SF Mono", ui-monospace, Menlo, Consolas, "Liberation Mono", monospace !important;
+        }
+        .lp-epub math, .lp-epub math * { font-family: math !important; }
+      `;
+    }
+    style.textContent = css;
+  }, [docReady, frameLoaded, tab.html, tab.format, frameMode, docFont, docFontFallback, docFontSize]);
+
+  // A Markdown document's body column is as wide as the reader asked. The
+  // page is rendered and cached without that choice, so it rides in as a
+  // style the frame receives after load and follows later changes.
+  useEffect(() => {
+    if (docReady !== true || tab.format !== "markdown") return;
+    const doc = iframeRef.current?.contentDocument;
+    const head = doc?.head;
+    if (!doc || !head) return;
+    const id = "lp-doc-width-style";
+    let style = doc.getElementById(id);
+    if (!style || style.tagName !== "STYLE") {
+      style?.remove();
+      style = doc.createElement("style");
+      style.id = id;
+      head.appendChild(style);
+    }
+    style.textContent = `article { max-width: ${clampDocWidth(docWidth)}px; }`;
+  }, [docReady, frameLoaded, tab.html, tab.format, frameMode, docWidth]);
+
   useEffect(() => {
     setSel(null);
     setMenu(null);
@@ -323,6 +426,110 @@ export function HtmlView({
       for (const t of timers) window.clearTimeout(t);
     };
   }, [docReady, tab.html, tab.results.length, frameLoaded]);
+
+  // A Markdown document may carry ```dot fences. The sanitized page keeps
+  // their source; draw the Graphviz SVG once the frame is wired. The frame
+  // can be wired before its body has fully parsed, so keep looking for a
+  // moment — rendered fences are skipped, so the extra passes are cheap.
+  useEffect(() => {
+    if (docReady !== true || tab.format !== "markdown" || !tab.html?.includes("data-lp-graphviz")) return;
+    let cancelled = false;
+    const timers: number[] = [];
+    let attempt = 0;
+    const draw = () => {
+      if (cancelled) return;
+      const doc = iframeRef.current?.contentDocument;
+      if (!doc) return;
+      void renderGraphvizInDocument(doc);
+      if (attempt++ < 10) timers.push(window.setTimeout(draw, 150));
+    };
+    draw();
+    return () => {
+      cancelled = true;
+      for (const t of timers) window.clearTimeout(t);
+    };
+  }, [docReady, tab.format, tab.html, frameLoaded]);
+
+  // The reader's theme paints the document too. The page is rendered (and
+  // cached) without that choice, so the frame receives the appearance, the
+  // code set, and — for an Inkstone flavor — the app's surface tokens mapped
+  // onto the document's own reading variables. "auto" leaves the page to the
+  // system appearance it was written for.
+  useEffect(() => {
+    if (docReady !== true) return;
+    if (tab.format !== "markdown" && tab.format !== "epub") return;
+    const doc = iframeRef.current?.contentDocument;
+    const root = doc?.documentElement;
+    const head = doc?.head;
+    if (!doc || !root || !head) return;
+
+    const appRoot = document.documentElement;
+    const markdown = tab.format === "markdown";
+    root.dataset.theme = appearance;
+    if (theme === "auto") delete root.dataset.flavor;
+    else root.dataset.flavor = theme;
+    if (markdown) root.dataset.codeTheme = codeTheme;
+
+    const id = "lp-doc-theme-style";
+    let style = doc.getElementById(id);
+    if (theme === "auto") {
+      style?.remove();
+      return;
+    }
+    if (!style || style.tagName !== "STYLE") {
+      style?.remove();
+      style = doc.createElement("style");
+      style.id = id;
+      head.appendChild(style);
+    }
+
+    const app = getComputedStyle(appRoot);
+    const pick = (name: string) => app.getPropertyValue(name).trim();
+    const rules = [
+      `:root[data-flavor] {`,
+      `  color-scheme: ${appearance};`,
+      `  --lp-accent: ${pick("--accent")};`,
+    ];
+    if (markdown) {
+      rules.push(
+        `  --md-bg: ${pick("--background")};`,
+        `  --md-fg: ${pick("--foreground")};`,
+        `  --md-muted: ${pick("--text-secondary")};`,
+        `  --md-border: ${pick("--border")};`,
+        `  --md-code-bg: ${pick("--surface-raised")};`,
+        `  --md-link: ${pick("--accent")};`,
+      );
+      // The "soft" code set becomes the flavor's syntax colors; okaidia and
+      // github stay explicit reader choices.
+      if (codeTheme === "soft") {
+        for (const token of CODE_TOKENS) {
+          rules.push(`  --lp-code-${token}: ${pick(`--doc-code-${token}`)};`);
+        }
+      }
+    }
+    rules.push("}");
+    if (markdown) {
+      const invert = appearance === "dark" ? "invert(1) hue-rotate(180deg)" : "none";
+      rules.push(
+        `:root[data-flavor] ::selection { background: ${pick("--accent-subtle")}; }`,
+        `:root[data-flavor] .lpSvg, :root[data-flavor] .lpGraphviz svg { filter: ${invert}; }`,
+      );
+    } else {
+      rules.push(
+        `html[data-flavor] { background: ${pick("--background")}; }`,
+        `html[data-flavor] body { background: ${pick("--background")}; color: ${pick("--foreground")}; }`,
+      );
+    }
+    style.textContent = rules.join("\n");
+  }, [docReady, frameLoaded, tab.html, tab.format, frameMode, theme, appearance, codeTheme]);
+
+  // Highlight once the page has fully loaded: a document wired before its
+  // body finished parsing would miss the blocks still to come.
+  useEffect(() => {
+    if (docReady !== true || frameLoaded === 0 || tab.format !== "markdown") return;
+    const doc = iframeRef.current?.contentDocument;
+    if (doc) highlightCodeBlocks(doc);
+  }, [docReady, frameLoaded, tab.format, tab.html]);
 
   useEffect(() => {
     if (scrollTo) {

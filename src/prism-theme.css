@@ -1,0 +1,189 @@
+/* Prism token colors, the palette the answer cards' and Markdown
+   documents' code blocks wear. Three sets, chosen by data-code-theme on
+   :root — soft (the quiet pastel default), okaidia (bright, saturated)
+   and github (plain, low-noise) — each in a light and a dark dressing.
+   This file is also inlined into a Markdown document's iframe, so the
+   reader's chosen theme carries over there. */
+:root {
+  --lp-code-plain: oklch(25% 0.01 260);
+  --lp-code-comment: oklch(50% 0.015 260);
+  --lp-code-punctuation: oklch(44% 0.01 260);
+  --lp-code-keyword: oklch(46% 0.16 300);
+  --lp-code-string: oklch(42% 0.11 150);
+  --lp-code-number: oklch(52% 0.13 65);
+  --lp-code-function: oklch(44% 0.14 250);
+  --lp-code-class: oklch(42% 0.1 200);
+  --lp-code-tag: oklch(46% 0.16 15);
+  --lp-code-attr: oklch(45% 0.08 190);
+  --lp-code-regex: oklch(46% 0.15 340);
+  --lp-code-deleted: oklch(50% 0.17 25);
+  --lp-code-inserted: oklch(44% 0.13 150);
+}
+
+:root[data-theme="dark"] {
+  --lp-code-plain: oklch(88% 0.005 260);
+  --lp-code-comment: oklch(64% 0.015 260);
+  --lp-code-punctuation: oklch(72% 0.01 260);
+  --lp-code-keyword: oklch(78% 0.13 300);
+  --lp-code-string: oklch(76% 0.12 150);
+  --lp-code-number: oklch(80% 0.12 75);
+  --lp-code-function: oklch(74% 0.12 250);
+  --lp-code-class: oklch(75% 0.1 200);
+  --lp-code-tag: oklch(74% 0.13 15);
+  --lp-code-attr: oklch(74% 0.08 190);
+  --lp-code-regex: oklch(76% 0.13 340);
+  --lp-code-deleted: oklch(72% 0.14 25);
+  --lp-code-inserted: oklch(74% 0.13 150);
+}
+
+/* Okaidia: the bright set, on the loud side of the spectrum. */
+:root[data-code-theme="okaidia"] {
+  --lp-code-plain: oklch(27% 0.01 260);
+  --lp-code-comment: oklch(58% 0.03 260);
+  --lp-code-punctuation: oklch(58% 0.04 260);
+  --lp-code-keyword: oklch(55% 0.19 340);
+  --lp-code-string: oklch(55% 0.13 145);
+  --lp-code-number: oklch(60% 0.13 60);
+  --lp-code-function: oklch(58% 0.16 250);
+  --lp-code-class: oklch(58% 0.13 200);
+  --lp-code-tag: oklch(55% 0.18 20);
+  --lp-code-attr: oklch(53% 0.12 190);
+  --lp-code-regex: oklch(55% 0.16 300);
+  --lp-code-deleted: oklch(55% 0.19 25);
+  --lp-code-inserted: oklch(52% 0.13 150);
+}
+
+:root[data-code-theme="okaidia"][data-theme="dark"] {
+  --lp-code-plain: oklch(92% 0.005 260);
+  --lp-code-comment: oklch(68% 0.03 260);
+  --lp-code-punctuation: oklch(74% 0.04 260);
+  --lp-code-keyword: oklch(80% 0.15 340);
+  --lp-code-string: oklch(80% 0.13 145);
+  --lp-code-number: oklch(85% 0.13 60);
+  --lp-code-function: oklch(78% 0.14 250);
+  --lp-code-class: oklch(78% 0.12 200);
+  --lp-code-tag: oklch(78% 0.14 20);
+  --lp-code-attr: oklch(76% 0.11 190);
+  --lp-code-regex: oklch(78% 0.14 300);
+  --lp-code-deleted: oklch(76% 0.15 25);
+  --lp-code-inserted: oklch(76% 0.13 150);
+}
+
+/* GitHub: the plain set, near-greys with one hue per part. */
+:root[data-code-theme="github"] {
+  --lp-code-plain: oklch(24% 0 0);
+  --lp-code-comment: oklch(52% 0 0);
+  --lp-code-punctuation: oklch(45% 0 0);
+  --lp-code-keyword: oklch(46% 0.19 300);
+  --lp-code-string: oklch(42% 0.1 150);
+  --lp-code-number: oklch(46% 0.13 55);
+  --lp-code-function: oklch(40% 0.13 250);
+  --lp-code-class: oklch(42% 0.11 250);
+  --lp-code-tag: oklch(40% 0.14 30);
+  --lp-code-attr: oklch(40% 0.09 250);
+  --lp-code-regex: oklch(45% 0.13 30);
+  --lp-code-deleted: oklch(50% 0.19 25);
+  --lp-code-inserted: oklch(42% 0.12 150);
+}
+
+:root[data-code-theme="github"][data-theme="dark"] {
+  --lp-code-plain: oklch(87% 0 0);
+  --lp-code-comment: oklch(60% 0 0);
+  --lp-code-punctuation: oklch(70% 0 0);
+  --lp-code-keyword: oklch(78% 0.14 300);
+  --lp-code-string: oklch(74% 0.11 145);
+  --lp-code-number: oklch(78% 0.12 60);
+  --lp-code-function: oklch(72% 0.12 250);
+  --lp-code-class: oklch(74% 0.1 250);
+  --lp-code-tag: oklch(72% 0.12 30);
+  --lp-code-attr: oklch(72% 0.09 250);
+  --lp-code-regex: oklch(74% 0.12 30);
+  --lp-code-deleted: oklch(72% 0.15 25);
+  --lp-code-inserted: oklch(72% 0.12 145);
+}
+
+code[class*="language-"],
+pre[class*="language-"] {
+  color: var(--lp-code-plain);
+}
+
+.token.comment,
+.token.prolog,
+.token.doctype,
+.token.cdata {
+  color: var(--lp-code-comment);
+}
+
+.token.punctuation {
+  color: var(--lp-code-punctuation);
+}
+
+.token.namespace {
+  opacity: 0.75;
+}
+
+.token.keyword,
+.token.atrule,
+.token.important,
+.token.bold {
+  color: var(--lp-code-keyword);
+}
+
+.token.bold {
+  font-weight: 600;
+}
+
+.token.italic {
+  font-style: italic;
+}
+
+.token.string,
+.token.char,
+.token.attr-value,
+.token.selector,
+.token.url {
+  color: var(--lp-code-string);
+}
+
+.token.number,
+.token.boolean,
+.token.constant,
+.token.symbol {
+  color: var(--lp-code-number);
+}
+
+.token.function {
+  color: var(--lp-code-function);
+}
+
+.token.class-name,
+.token.builtin {
+  color: var(--lp-code-class);
+}
+
+.token.tag {
+  color: var(--lp-code-tag);
+}
+
+.token.attr-name,
+.token.property {
+  color: var(--lp-code-attr);
+}
+
+.token.regex,
+.token.variable {
+  color: var(--lp-code-regex);
+}
+
+.token.operator,
+.token.entity {
+  color: var(--lp-code-punctuation);
+}
+
+.token.inserted {
+  color: var(--lp-code-inserted);
+}
+
+.token.deleted {
+  color: var(--lp-code-deleted);
+}

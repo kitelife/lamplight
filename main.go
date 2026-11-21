@@ -5,6 +5,7 @@ import (
 	"log"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -32,8 +33,9 @@ const toolbarGap = 8
 
 // Toolbar icons, drawn by native UI rather than as text.
 var (
-	historyIcon  = toolbarIcon(`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`)
-	settingsIcon = toolbarIcon(`<path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>`)
+	anthologyIcon = toolbarIcon(`<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/>`)
+	historyIcon   = toolbarIcon(`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`)
+	settingsIcon  = toolbarIcon(`<path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>`)
 	// appLogo is the mark beside the title: the app icon's lamp and book
 	// without its dark tile, so it stays legible in the title bar rather
 	// than reading as a black square.
@@ -70,6 +72,34 @@ func iconButton(c *ui.Context, icon *ui.SVG, label string, tip string) ui.Elemen
 type nativeShell struct {
 	web     *mygo.WebView
 	address string
+	// revealed is whether the title bar shows in full screen, where it
+	// hides until the pointer reaches the top of the window.
+	revealed bool
+	// keyboard is whether the keyboard brought the bar back, as Cmd+L
+	// does: it stays then until Escape, a press on the page, or a submit,
+	// rather than going as the pointer leaves it.
+	keyboard bool
+	// focusField asks the next frame to put the keyboard in the address
+	// field; focusPage gives it back to the page after the bar goes.
+	focusField bool
+	focusPage  bool
+}
+
+// fullScreenEdge is the height of the strip at the top of a full-screen
+// window that brings the title bar back.
+const fullScreenEdge = 14
+
+// fullScreen reports whether the window is in full screen. The page keeps
+// its room then: the bar shows over it, rather than above it.
+func (s *nativeShell) fullScreen() bool {
+	return mainWindow != nil && !mainWindow.IsDestroyed() && mainWindow.IsFullScreen()
+}
+
+// invalidateWindow redraws the window's native UI.
+func invalidateWindow() {
+	if mainWindow != nil && !mainWindow.IsDestroyed() {
+		mainWindow.Invalidate()
+	}
 }
 
 func (s *nativeShell) view(c *ui.Context) {
@@ -78,54 +108,148 @@ func (s *nativeShell) view(c *ui.Context) {
 	}
 	bar := c.TitleBar()
 	t := c.Theme()
+	full := s.fullScreen()
+	if full {
+		s.fullScreenShortcuts(c)
+	}
 	ui.Column(c).Fill().Children(func() {
+		if !full {
+			s.titleBar(c, bar, t, true)
+		}
+		web := ui.WebView(c, s.web).Grow(1)
+		if s.focusPage {
+			web.Focus()
+			s.web.Focus()
+			s.focusPage = false
+		}
+	})
+	if full {
+		s.autoTitleBar(c, bar, t)
+	}
+}
+
+// fullScreenShortcuts sets the keys of the hidden title bar: Cmd+L brings
+// it back and puts the keyboard in the address field, as a browser's does,
+// and Escape, while the keyboard brought it, puts it away again.
+func (s *nativeShell) fullScreenShortcuts(c *ui.Context) {
+	c.OnWindowShortcut(ui.Cmd, ui.KeyL, func() {
+		s.revealed = true
+		s.keyboard = true
+		s.focusField = true
+		invalidateWindow()
+	})
+	if s.revealed && s.keyboard {
+		c.OnWindowShortcut(0, ui.KeyEscape, func() { s.hideKeyboardBar() })
+	}
+}
+
+// hideKeyboardBar hides the title bar the keyboard brought back, and gives
+// the keyboard to the page, where the reader goes on.
+func (s *nativeShell) hideKeyboardBar() {
+	s.revealed = false
+	s.keyboard = false
+	s.focusPage = true
+	invalidateWindow()
+}
+
+// autoTitleBar shows the title bar of a full-screen window over the page
+// while the pointer is at the top edge, fading it in and out as it comes
+// and goes. Built in an Overlay, it stays out of the layout: the page keeps
+// its size as the bar comes and goes, and only the strip that brings the
+// bar back takes the pointer over the page.
+func (s *nativeShell) autoTitleBar(c *ui.Context, bar ui.TitleBar, t *ui.Theme) {
+	ui.Overlay(c, func() {
+		if !s.revealed {
+			edge := ui.Row(c).Absolute().Left(0).Right(0).Top(0).Height(fullScreenEdge)
+			if edge.Hovered() {
+				s.revealed = true
+				s.keyboard = false
+				c.Invalidate()
+			}
+			return
+		}
+		// The bar stays while the pointer is on it, and while anything in
+		// it has the keyboard, as the address field does while typed in.
+		row := s.titleBar(c, bar, t, false).Transition(ui.ElementTransition{
+			Duration:     120 * time.Millisecond,
+			ExitDuration: 160 * time.Millisecond,
+			Enter:        &ui.Motion{Opacity: 0},
+			Exit:         &ui.Motion{Opacity: 0},
+		})
+		if !row.Hovered() && !row.FocusWithin() {
+			s.revealed = false
+			s.keyboard = false
+			c.Invalidate()
+		}
+	})
+}
+
+// titleBar builds the row of the title bar, with the logo and the tab-sized
+// column at its left, the address field, and the history and settings
+// buttons. In the window it sits above the page and drags the window; in
+// full screen, inLayout is false and it shows over the page at its top.
+func (s *nativeShell) titleBar(c *ui.Context, bar ui.TitleBar, t *ui.Theme, inLayout bool) ui.Element {
+	row := ui.Row(c).
+		Height(max(bar.Height, 44)).
+		Padding(0, bar.Right+12, 0, 0).
+		AlignItems(ui.Center).
+		Background(t.Background).
+		BorderWidth(0, 0, 1, 0).
+		BorderColor(t.Border)
+	if inLayout {
+		row = row.DragWindow()
+	} else {
+		row = row.Absolute().Left(0).Right(0).Top(0)
+	}
+	return row.Children(func() {
 		ui.Row(c).
-			Height(max(bar.Height, 44)).
-			Padding(0, bar.Right+12, 0, 0).
+			Width(tabColumnWidth).
+			Padding(0, 0, 0, bar.Left+12).
 			AlignItems(ui.Center).
-			Background(t.Background).
-			BorderWidth(0, 0, 1, 0).
-			BorderColor(t.Border).
-			DragWindow().
 			Children(func() {
-				ui.Row(c).
-					Width(tabColumnWidth).
-					Padding(0, 0, 0, bar.Left+12).
-					AlignItems(ui.Center).
-					Children(func() {
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, appLogo).FontSize(28).TextColor(ui.Hex("#6E8B9A"))
-							// 霁青: the blue of a clearing sky after rain.
-							// Family names on this Mac: 京華老宋體 is
-							// KingHwaOldSong, 华康宋体 the W7 cut is
-							// DFPSongW7-GB, and 宋体 is Songti SC.
-							ui.Text(c, "青灯伴读").
-								Font("KingHwaOldSong, DFPSongW7-GB, Songti SC").
-								Bold().
-								FontSize(20).
-								TextColor(ui.Hex("#6E8B9A"))
-						})
-						ui.Spacer(c)
-					})
-				address := ui.TextInput(c, &s.address).
-					Placeholder("输入网址或本地文件路径，回车打开").
-					Label("文档地址").
-					Grow(1)
-				if address.Submitted() {
-					if url := strings.TrimSpace(s.address); url != "" {
-						_ = app.ShellNavigate.Broadcast(url)
-					}
-				}
-				ui.Row(c).Gap(4).Padding(0, 0, 0, toolbarGap).Children(func() {
-					if iconButton(c, historyIcon, "阅读历史", "阅读历史").Clicked() {
-						_ = app.ShellHistory.Broadcast(true)
-					}
-					if iconButton(c, settingsIcon, "设置", "设置").Clicked() {
-						_ = app.ShellSettings.Broadcast(true)
-					}
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, appLogo).FontSize(28).TextColor(ui.Hex("#6E8B9A"))
+					// 霁青: the blue of a clearing sky after rain.
+					// Family names on this Mac: 京華老宋體 is
+					// KingHwaOldSong, 华康宋体 the W7 cut is
+					// DFPSongW7-GB, and 宋体 is Songti SC.
+					ui.Text(c, "青灯伴读").
+						Font("KingHwaOldSong, DFPSongW7-GB, Songti SC").
+						Bold().
+						FontSize(20).
+						TextColor(ui.Hex("#6E8B9A"))
 				})
+				ui.Spacer(c)
 			})
-		ui.WebView(c, s.web).Grow(1)
+		address := ui.TextInput(c, &s.address).
+			Placeholder("输入网址或本地文件路径，回车打开").
+			Label("文档地址").
+			Grow(1)
+		if s.focusField {
+			address.Focus()
+			s.focusField = false
+		}
+		if address.Submitted() {
+			if url := strings.TrimSpace(s.address); url != "" {
+				_ = app.ShellNavigate.Broadcast(url)
+			}
+			// The bar summoned to type an address steps away once it
+			// has opened the page.
+			if s.keyboard {
+				s.hideKeyboardBar()
+			}
+		}
+		ui.Row(c).Gap(4).Padding(0, 0, 0, toolbarGap).Children(func() {
+			if iconButton(c, anthologyIcon, "文选", "文选").Clicked() {
+				_ = app.ShellAnthology.Broadcast(true)
+			}
+			if iconButton(c, historyIcon, "阅读历史", "阅读历史").Clicked() {
+				_ = app.ShellHistory.Broadcast(true)
+			}
+			if iconButton(c, settingsIcon, "设置", "设置").Clicked() {
+				_ = app.ShellSettings.Broadcast(true)
+			}
+		})
 	})
 }
 
@@ -155,6 +279,10 @@ func showMainWindow() {
 	if mainWindow == nil || mainWindow.IsDestroyed() {
 		w := mygo.NewWindow(windowOptions())
 		mainShell.web = nil
+		mainShell.revealed = false
+		mainShell.keyboard = false
+		mainShell.focusField = false
+		mainShell.focusPage = false
 		web, err := w.NewWebView(mygo.WebViewOptions{URL: "/?nativebar=1"})
 		if err != nil {
 			log.Printf("lamplight: reader web view: %v", err)
@@ -162,6 +290,27 @@ func showMainWindow() {
 			mainShell.web = web
 			mainShell.address = ""
 		}
+		// A file dropped anywhere on the window opens in the reader. The
+		// native surface may take the drop before the page does, so its
+		// paths come through here and the page hears them as an event.
+		w.OnFileDrop(func(e *mygo.FileDropEvent) {
+			if len(e.Paths) > 0 {
+				_ = app.ShellFiles.Broadcast(e.Paths)
+			}
+		})
+		// The title bar hides when the window fills the screen, and comes
+		// back when the pointer reaches the top edge or Cmd+L asks.
+		w.OnEnterFullScreen(func() {
+			mainShell.revealed = false
+			mainShell.keyboard = false
+			mainShell.focusField = false
+			w.Invalidate()
+		})
+		w.OnLeaveFullScreen(func() {
+			mainShell.revealed = false
+			mainShell.keyboard = false
+			w.Invalidate()
+		})
 		w.OnClose(func(e *mygo.CloseEvent) {
 			if quitting {
 				return
@@ -178,6 +327,36 @@ func showMainWindow() {
 	}
 	mainWindow.Show()
 	mainWindow.Focus()
+}
+
+// showGuide brings the reader forward and asks the page to open the usage
+// guide in a tab. The guide itself ships with the page (USAGE.md), so it
+// stays in step with the app.
+func showGuide() {
+	showMainWindow()
+	_ = app.ShellGuide.Broadcast(true)
+}
+
+// setUpAppMenu installs the application menu, which carries the usage
+// guide beside the standard roles. Elsewhere the tray menu holds the same
+// entry, so Linux and Windows keep their windows free of a menu bar.
+func setUpAppMenu() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+		{Role: mygo.RoleAppMenu},
+		{Role: mygo.RoleFileMenu},
+		{Role: mygo.RoleEditMenu},
+		{Role: mygo.RoleViewMenu},
+		{Role: mygo.RoleWindowMenu},
+		{
+			Role: mygo.RoleHelp,
+			Submenu: []*mygo.MenuItem{
+				{Label: "使用指南", Click: func(*mygo.MenuItem, *mygo.Window) { showGuide() }},
+			},
+		},
+	}))
 }
 
 // setUpTray adds the menu bar icon. A left click opens the window; the
@@ -197,6 +376,7 @@ func setUpTray() {
 
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Label: "显示青灯伴读", Click: func(*mygo.MenuItem, *mygo.Window) { showMainWindow() }},
+		{Label: "使用指南", Click: func(*mygo.MenuItem, *mygo.Window) { showGuide() }},
 		mygo.Separator(),
 		{Role: mygo.RoleQuit},
 	})
@@ -253,6 +433,7 @@ func main() {
 		started = true
 		showMainWindow()
 		setUpTray()
+		setUpAppMenu()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

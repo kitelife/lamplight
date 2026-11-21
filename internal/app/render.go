@@ -41,6 +41,18 @@ type Renderer struct{ mu sync.Mutex }
 // Render loads rawURL in a hidden window, waits for its content to settle,
 // and returns the live document's HTML, title and final URL.
 func (r *Renderer) Render(ctx context.Context, rawURL string) (FetchedDoc, error) {
+	return r.render(ctx, rawURL, nil)
+}
+
+// RenderAccepting is Render with a check on what the window read back: the
+// page counts as loaded only once its live HTML satisfies accept. It suits
+// pages that show a challenge or a shell before their real content, where
+// visible text alone would end the wait too early.
+func (r *Renderer) RenderAccepting(ctx context.Context, rawURL string, accept func(html string) bool) (FetchedDoc, error) {
+	return r.render(ctx, rawURL, accept)
+}
+
+func (r *Renderer) render(ctx context.Context, rawURL string, accept func(html string) bool) (FetchedDoc, error) {
 	if !mygo.App.IsReady() {
 		return FetchedDoc{}, errors.New("render: the app is not ready")
 	}
@@ -137,11 +149,14 @@ wait:
 		snap, err := snapshot(ctx, page)
 		if err == nil && snap.Text >= renderText {
 			html, err := evalString(ctx, page, extractScript)
-			if err == nil && html != "" {
-				return FetchedDoc{URL: snap.URL, HTML: html, Title: snap.Title}, nil
+			if err == nil && html != "" && (accept == nil || accept(html)) {
+				return FetchedDoc{URL: snap.URL, HTML: html, Format: formatHTML, Title: snap.Title}, nil
 			}
 		}
 		if time.Now().After(deadline) {
+			if accept != nil {
+				return FetchedDoc{}, errors.New("render: the page did not reach its content")
+			}
 			return FetchedDoc{}, errors.New("render: the page has no visible content")
 		}
 		select {

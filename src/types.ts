@@ -19,6 +19,9 @@ export interface ResultItem {
    *  them into `turns`. New results do not set it. */
   sessionId?: number;
   sourceText: string;
+  /** The paragraph the selection sat in, sent as context to the model.
+   *  It is never shown in the card, which keeps `sourceText` alone. */
+  contextText?: string;
   prompt?: string;
   content: string;
   status: "streaming" | "done" | "error";
@@ -43,6 +46,13 @@ export interface Tab {
   id: number;
   kind: TabKind;
   title: string;
+  /** "markdown" when the tab shows a rendered Markdown document, "epub"
+   *  when it shows a joined EPUB book; the pane is the HTML reader either
+   *  way. Undefined means HTML. */
+  format?: "html" | "markdown" | "epub";
+  /** The reader renamed the tab: loading the same document again must keep
+   *  the chosen name instead of taking the document's own title. */
+  titleLocked?: boolean;
   /** HTML tabs: the address shown in the address bar. */
   url: string;
   loading: boolean;

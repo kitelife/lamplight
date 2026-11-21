@@ -5,20 +5,23 @@
  */
 import { isMyGo } from "mygo-runtime";
 import { Session } from "@/mygo";
+import { isGuideUrl } from "@/guide";
 import type { ResultItem, ResultTurn, Tab } from "@/types";
 import { clampZoom } from "@/zoom";
 
 /** Saved state version; a session of another version is ignored. */
 export const SESSION_VERSION = 1;
 
-/** How many documents the reading history keeps. */
-export const RECENT_LIMIT = 50;
-
 /** How many documents the home page shows under "最近阅读". */
 export const RECENT_HOME_LIMIT = 10;
 
 export interface SavedTab {
   kind: "html" | "pdf";
+  /** "markdown" when the tab renders a Markdown document, "epub" for a
+   *  joined EPUB book; old sessions have no value and mean HTML. */
+  format?: "html" | "markdown" | "epub";
+  /** Set when the reader renamed the tab, so a reload keeps that name. */
+  titleLocked?: boolean;
   title: string;
   /** A web URL, or a local file's path for a file tab. */
   url: string;
@@ -35,6 +38,14 @@ export interface RecentDoc extends SavedTab {
   updatedAt: number;
 }
 
+/** A document the reader put in the anthology for later. It keeps the
+ *  context of the reading that collected it, so reopening it brings back
+ *  the results and marks it had. */
+export interface FavoriteDoc extends SavedTab {
+  /** When the reader collected it, oldest first by comparison. */
+  favoritedAt: number;
+}
+
 export interface SavedSession {
   version: number;
   tabs: SavedTab[];
@@ -42,6 +53,8 @@ export interface SavedSession {
   active: number;
   /** Documents read before, most recent first. */
   recent: RecentDoc[];
+  /** Documents collected for later, newest first. */
+  favorites: FavoriteDoc[];
 }
 
 /** Where browser mode keeps the session, for the mock workflow. */
@@ -84,28 +97,49 @@ export function saveSession(session: SavedSession): void {
 /** sessionFrom builds what to save from the live tabs. Start tabs and tabs
  *  without a document are left out; a result still streaming is saved as
  *  finished with what it has. */
-export function sessionFrom(tabs: Tab[], activeId: number, recent: RecentDoc[]): SavedSession {
+export function sessionFrom(
+  tabs: Tab[],
+  activeId: number,
+  recent: RecentDoc[],
+  favorites: FavoriteDoc[],
+): SavedSession {
   const persistable = tabs.filter((t) => t.kind !== "start" && t.url);
   const active = persistable.findIndex((t) => t.id === activeId);
   // Every open document belongs in the list, even one opened too recently
-  // for the reader to have recorded it.
+  // for the reader to have recorded it. The usage guide is app help, not a
+  // document, so it never joins the list.
   const byKey = new Map(recent.map((d) => [recentKey(d), d]));
   for (const t of persistable) {
+    if (isGuideUrl(t.url)) continue;
     const key = t.kind + "|" + t.url;
     if (!byKey.has(key)) byKey.set(key, recentFromTab(t));
   }
-  const merged = [...byKey.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_LIMIT);
+  const merged = [...byKey.values()].sort((a, b) => b.updatedAt - a.updatedAt);
   return {
     version: SESSION_VERSION,
     tabs: persistable.map(savedTab),
     active: active < 0 ? 0 : active,
     recent: merged,
+    favorites: [...favorites].sort((a, b) => b.favoritedAt - a.favoritedAt),
   };
 }
 
 /** recentFromTab snapshots a tab for the home page's list. */
 export function recentFromTab(tab: Tab): RecentDoc {
   return { ...savedTab(tab), updatedAt: Date.now() };
+}
+
+/** favoriteFromTab snapshots a tab for the anthology, reading context and
+ *  all, so opening it later brings back the results and marks it had. */
+export function favoriteFromTab(tab: Tab): FavoriteDoc {
+  return { ...savedTab(tab), favoritedAt: Date.now() };
+}
+
+/** recentFromFavorite opens a collected document like a history entry,
+ *  with the context saved when it was collected. */
+export function recentFromFavorite(doc: FavoriteDoc): RecentDoc {
+  const { favoritedAt, ...tab } = doc;
+  return { ...tab, updatedAt: favoritedAt };
 }
 
 /** recentKey identifies a document across sessions. */
@@ -116,6 +150,9 @@ export function recentKey(doc: { kind: string; url: string }): string {
 function savedTab(t: Tab): SavedTab {
   return {
     kind: t.kind === "pdf" ? "pdf" : "html",
+    format:
+      t.format === "markdown" || t.format === "epub" ? t.format : undefined,
+    titleLocked: t.titleLocked ? true : undefined,
     title: t.title,
     url: t.url,
     source: t.kind === "pdf" || t.url.startsWith("/") ? "file" : "web",
@@ -132,6 +169,7 @@ function savedResult(r: ResultItem): ResultItem {
     kind: r.kind,
     sessionId: r.sessionId,
     sourceText: r.sourceText,
+    contextText: r.contextText,
     prompt: r.prompt,
     content: r.content,
     status: r.status === "streaming" ? "done" : r.status,
@@ -161,16 +199,24 @@ function normalizeSession(value: unknown): SavedSession | null {
     ? raw.recent
         .flatMap((r) => {
           const doc = normalizeRecent(r);
-          return doc ? [doc] : [];
+          return doc && !isGuideUrl(doc.url) ? [doc] : [];
         })
         .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, RECENT_LIMIT)
+    : [];
+  const favorites = Array.isArray(raw.favorites)
+    ? raw.favorites
+        .flatMap((f) => {
+          const doc = normalizeFavorite(f);
+          return doc && !isGuideUrl(doc.url) ? [doc] : [];
+        })
+        .sort((a, b) => b.favoritedAt - a.favoritedAt)
     : [];
   return {
     version: SESSION_VERSION,
     tabs,
     active: typeof raw.active === "number" && raw.active >= 0 ? raw.active : 0,
     recent,
+    favorites,
   };
 }
 
@@ -179,6 +225,13 @@ function normalizeRecent(value: unknown): RecentDoc | null {
   if (!tab) return null;
   const updatedAt = (value as { updatedAt?: unknown }).updatedAt;
   return { ...tab, updatedAt: typeof updatedAt === "number" ? updatedAt : 0 };
+}
+
+function normalizeFavorite(value: unknown): FavoriteDoc | null {
+  const tab = normalizeTab(value);
+  if (!tab) return null;
+  const favoritedAt = (value as { favoritedAt?: unknown }).favoritedAt;
+  return { ...tab, favoritedAt: typeof favoritedAt === "number" ? favoritedAt : 0 };
 }
 
 function normalizeTab(value: unknown): SavedTab | null {
@@ -197,6 +250,9 @@ function normalizeTab(value: unknown): SavedTab | null {
   const results = foldSessions(parsed);
   return {
     kind: raw.kind,
+    format:
+      raw.format === "markdown" || raw.format === "epub" ? raw.format : undefined,
+    titleLocked: raw.titleLocked === true ? true : undefined,
     title: typeof raw.title === "string" ? raw.title : "",
     url: raw.url,
     source: raw.source === "file" ? "file" : "web",
@@ -226,6 +282,7 @@ function normalizeResult(value: unknown): ResultItem | null {
     kind: raw.kind,
     sessionId: typeof raw.sessionId === "number" ? raw.sessionId : undefined,
     sourceText: raw.sourceText,
+    contextText: typeof raw.contextText === "string" && raw.contextText ? raw.contextText : undefined,
     prompt: typeof raw.prompt === "string" ? raw.prompt : undefined,
     content: typeof raw.content === "string" ? raw.content : "",
     status: raw.status === "error" ? "error" : "done",

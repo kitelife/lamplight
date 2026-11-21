@@ -31,10 +31,31 @@ export interface Config {
   /** ResultFontSize is the body size of a reading-assistant block, in px. */
   resultFontSize: number;
   /**
+   * DocFont is the face a Markdown or EPUB document's body is rendered
+   * in; "" keeps the reader's own font.
+   */
+  docFont: string;
+  /**
+   * DocFontFallback is tried after DocFont, so a Chinese face can cover
+   * what an English face lacks.
+   */
+  docFontFallback: string;
+  /** DocFontSize is the body size of a Markdown or EPUB document, in px. */
+  docFontSize: number;
+  /** DocWidth is the width of a Markdown document's body column, in px. */
+  docWidth: number;
+  /**
    * CodeTheme is the color theme of a code block in an answer; "soft",
    * "okaidia" or "github".
    */
   codeTheme: string;
+  /**
+   * Theme is the appearance of the app and its documents; "auto" follows
+   * the system with the app's own palette, while "xuanmo",
+   * "xuanmo-dimmed", "xuanzhi", "xuanzhi-dimmed", "canghai" and "qingci"
+   * are the Inkstone flavors.
+   */
+  theme: string;
 }
 
 /** FetchedDoc is a document fetched from the web. */
@@ -42,6 +63,11 @@ export interface FetchedDoc {
   /** URL is the final URL after redirects. */
   url: string;
   html: string;
+  /**
+   * Format is "html", "markdown" for a Markdown document, whose HTML
+   * carries the unrendered source, or "epub" for a joined EPUB book.
+   */
+  format: string;
   /** Title is the document's <title>, if any. */
   title: string;
   /**
@@ -50,6 +76,12 @@ export interface FetchedDoc {
    * when the page is reached through a link.
    */
   localPath: string;
+  /**
+   * SourceHash identifies the source bytes of a Markdown document, so the
+   * page the reader rendered from them can be reused while they are
+   * unchanged. "" for HTML.
+   */
+  sourceHash: string;
 }
 
 /** LogoscodeConfig configures the logoscode CLI engine. */
@@ -61,6 +93,11 @@ export interface LogoscodeConfig {
   command: string;
   /** Model is passed as -m (provider/model); "" lets logoscode choose. */
   model: string;
+  /**
+   * ExtraArgs are additional flags for `logoscode run`, before the prompt,
+   * such as "--attach http://localhost:4096".
+   */
+  extraArgs: string;
 }
 
 /** Message is one turn of an ask conversation: "user" or "assistant". */
@@ -101,6 +138,13 @@ export interface ProxyConfig {
 /** Docs fetches and opens documents for the reader. */
 export const Docs = {
   /**
+   * CacheMarkdown stores the page rendered for address. A page too large to
+   * be worth keeping is skipped without error.
+   */
+  cacheMarkdown(address: string, version: string, hash: string, html: string): Promise<void> {
+    return call("Docs.CacheMarkdown", address, version, hash, html);
+  },
+  /**
    * Fetch downloads the page at rawURL and returns it as UTF-8 HTML. A page
    * that JavaScript builds is rendered in a hidden window first (see
    * Renderer), so the reader gets its content rather than an empty shell.
@@ -109,15 +153,27 @@ export const Docs = {
     return call("Docs.Fetch", rawURL);
   },
   /**
-   * OpenHTML asks the user for an HTML file and returns its path, "" when
-   * canceled.
+   * GetCachedMarkdown returns the page cached for address when it was rendered
+   * from the same source and rendering version; "" when there is no such page.
    */
-  openHTML(): Promise<string> {
-    return call("Docs.OpenHTML");
+  getCachedMarkdown(address: string, version: string, hash: string): Promise<string> {
+    return call("Docs.GetCachedMarkdown", address, version, hash);
   },
-  /** OpenPDF asks the user for a PDF file and returns its path, "" when canceled. */
-  openPDF(): Promise<string> {
-    return call("Docs.OpenPDF");
+  /**
+   * OpenDocument asks the user for a readable document and returns its path,
+   * "" when canceled. Every format the reader knows shares one dialog; the
+   * reader recognizes the kind from the file it picked.
+   */
+  openDocument(): Promise<string> {
+    return call("Docs.OpenDocument");
+  },
+  /**
+   * ReadEPUB opens a local EPUB for reading. The archive is unpacked into the
+   * cache and the book's spine joined into one page, served over loopback
+   * with the book's own styles, images and fonts.
+   */
+  readEPUB(filePath: string): Promise<FetchedDoc> {
+    return call("Docs.ReadEPUB", filePath);
   },
   /**
    * ReadHTML opens a local HTML file for reading. Its directory is served
@@ -129,7 +185,16 @@ export const Docs = {
   readHTML(path: string): Promise<FetchedDoc> {
     return call("Docs.ReadHTML", path);
   },
-  /** ReadPDF returns the bytes of a PDF file the user picked with OpenPDF. */
+  /**
+   * ReadMarkdown opens a local Markdown file for reading. Its directory is
+   * served over loopback, so the images a document references by relative
+   * path load. The source goes to the reader as is: it renders the Markdown
+   * into the safe HTML document it shows, with the directory's URL as base.
+   */
+  readMarkdown(path: string): Promise<FetchedDoc> {
+    return call("Docs.ReadMarkdown", path);
+  },
+  /** ReadPDF returns the bytes of a PDF file the user picked with OpenDocument. */
   readPDF(path: string): Promise<string> {
     return call("Docs.ReadPDF", path);
   },
@@ -152,9 +217,13 @@ export const LLM = {
   askDocument(question: string, text: string, out: Channel<string>): Promise<void> {
     return call("LLM.AskDocument", question, text, out);
   },
-  /** Translate renders the English text into Chinese, streaming the result. */
-  translate(text: string, out: Channel<string>): Promise<void> {
-    return call("LLM.Translate", text, out);
+  /**
+   * Translate renders the selected English text into Chinese, streaming the
+   * result. context is the paragraph the selection sat in: it helps resolve
+   * pronouns and ambiguous words, but it is never translated itself.
+   */
+  translate(text: string, context: string, out: Channel<string>): Promise<void> {
+    return call("LLM.Translate", text, context, out);
   },
   /**
    * TranslateDocument translates the main body of a whole document. The model
@@ -243,8 +312,21 @@ export const Shell = {
 export const events = {
   /** ShellNavigate opens a URL in the page's active tab. */
   shellNavigate: event<string>("shell:navigate"),
+  /** ShellAnthology toggles the anthology page. */
+  shellAnthology: event<boolean>("shell:anthology"),
   /** ShellHistory toggles the reading history column. */
   shellHistory: event<boolean>("shell:history"),
   /** ShellSettings opens the settings dialog. */
   shellSettings: event<boolean>("shell:settings"),
+  /**
+   * ShellGuide opens the usage guide in a tab. The menu bar and the tray
+   * menu ask for it; the page renders the guide it ships with.
+   */
+  shellGuide: event<boolean>("shell:guide"),
+  /**
+   * ShellFiles opens files dropped on the window. The native surface can
+   * take a drop before the page sees it, so the window reports the paths
+   * and the page opens them by their kind.
+   */
+  shellFiles: event<string[]>("shell:files"),
 } as const;

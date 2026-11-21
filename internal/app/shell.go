@@ -15,10 +15,19 @@ import (
 var (
 	// ShellNavigate opens a URL in the page's active tab.
 	ShellNavigate = mygo.NewEvent[string]("shell:navigate")
+	// ShellAnthology toggles the anthology page.
+	ShellAnthology = mygo.NewEvent[bool]("shell:anthology")
 	// ShellHistory toggles the reading history column.
 	ShellHistory = mygo.NewEvent[bool]("shell:history")
 	// ShellSettings opens the settings dialog.
 	ShellSettings = mygo.NewEvent[bool]("shell:settings")
+	// ShellGuide opens the usage guide in a tab. The menu bar and the tray
+	// menu ask for it; the page renders the guide it ships with.
+	ShellGuide = mygo.NewEvent[bool]("shell:guide")
+	// ShellFiles opens files dropped on the window. The native surface can
+	// take a drop before the page sees it, so the window reports the paths
+	// and the page opens them by their kind.
+	ShellFiles = mygo.NewEvent[[]string]("shell:files")
 )
 
 var (

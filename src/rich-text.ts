@@ -1,20 +1,26 @@
 /**
  * Rich rendering of an Ask answer: detect whether the model answered in
  * Markdown or HTML, turn Markdown into HTML with marked — with LaTeX math
- * ($…$, $$…$$) rendered by KaTeX and mermaid code fences kept for diagram
- * rendering — and sanitize either with an allow-list before a card renders
- * it.
+ * ($…$, $$…$$, \(…\), \[…\]) rendered by KaTeX and mermaid code fences kept
+ * for diagram rendering — and sanitize either with an allow-list before a
+ * card renders it. A formula a model laid out as a latex fence or an
+ * indented block is rendered too, not left as source.
  *
  * marked passes raw HTML through, so its output — like an HTML answer —
  * goes through sanitizeHtmlFragment: only allow-listed tags, harmless
  * attributes and safe link/image URLs survive. Math and mermaid ride
  * through as plain-text placeholders and are replaced after sanitizing:
  * KaTeX's and mermaid's output is generated here, not by the model, so it
- * is safe by construction.
+ * is safe by construction. An SVG diagram — inline or in a ```svg fence —
+ * is shown as an <img> of a data: URL, which renders it in the browser's
+ * isolated image context (see svg-embed).
  */
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { marked } from "marked";
+import { cleanStraySpacing } from "@/html-clean";
+import { mathExtensions } from "@/markdown-math";
+import { renderSvgSource, svgImg } from "@/svg-embed";
 
 /** The URL schemes a link may use. */
 const SAFE_URL = /^(?:https?:|mailto:)/i;
@@ -39,32 +45,18 @@ const mathStore: Array<{ tex: string; display: boolean }> = [];
 /** One mermaid diagram source collected while marked parses. */
 const mermaidStore: string[] = [];
 
+/** One SVG diagram source collected while marked parses. */
+const svgStore: string[] = [];
+
 /**
- * One math token, inline ($x^2$) or display ($$…$$). An inline formula has
- * no space just inside its dollars, so "$5 and $10" stays money.
+ * A formula claimed by the markdown-math tokenizers stays as a plain-text
+ * placeholder until sanitizing is done; KaTeX's output is generated here,
+ * not by the document, so it is safe by construction.
  */
-const mathExtension = {
-  name: "lpMath",
-  level: "inline" as const,
-  start(src: string) {
-    return src.indexOf("$");
-  },
-  tokenizer(this: TokenizerThis, src: string) {
-    let m = /^\$\$([\s\S]+?)\$\$/.exec(src);
-    if (m?.[1] !== undefined) {
-      return { type: "lpMath", raw: m[0], tex: m[1], display: true };
-    }
-    m = /^\$([^$\n]+?)\$(?!\d)/.exec(src);
-    const tex = m?.[1];
-    if (m && tex && !/^\s|\s$/.test(tex)) {
-      return { type: "lpMath", raw: m[0], tex, display: false };
-    }
-  },
-  renderer(this: RendererThis, token: Token & { tex: string; display: boolean }) {
-    const i = mathStore.push({ tex: token.tex, display: token.display }) - 1;
-    return `<span>%%LP-MATH-${i}%%</span>`;
-  },
-};
+const mathExtension = mathExtensions((tex, display, block) => {
+  const i = mathStore.push({ tex, display }) - 1;
+  return block ? `<div>%%LP-MATH-${i}%%</div>` : `<span>%%LP-MATH-${i}%%</span>`;
+});
 
 /** A mermaid code fence; the diagram renders after the stream settles. */
 const mermaidExtension = {
@@ -85,6 +77,46 @@ const mermaidExtension = {
   },
 };
 
+/** A ```svg fence (or an ```xml one that carries an <svg>): the diagram
+ *  renders after sanitizing, its source stays visible while incomplete. */
+const svgExtension = {
+  name: "lpSvg",
+  level: "block" as const,
+  start(src: string) {
+    return src.search(/```(?:svg|xml)/i);
+  },
+  tokenizer(this: TokenizerThis, src: string) {
+    const m = /^```(?:svg|xml)[^\n]*\n([\s\S]*?)(?:```|$)/i.exec(src);
+    const code = m?.[1]?.trim();
+    if (m && code && /<svg[\s>]/i.test(code)) {
+      return { type: "lpSvg", raw: m[0], code };
+    }
+  },
+  renderer(this: RendererThis, token: Token & { code: string }) {
+    const i = svgStore.push(token.code) - 1;
+    return `<div>%%LP-SVG-${i}%%</div>`;
+  },
+};
+
+/** The fence languages that carry a formula rather than code. */
+const MATH_LANGS = new Set(["latex", "tex", "math", "katex"]);
+
+/** A fence body that is wholly one delimited display formula. */
+const DELIMITED_MATH = /^\s*(?:\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\])\s*$/;
+
+/** fenceMath returns the TeX of a code fence that is really a formula: a
+ *  latex fence, or an unlabelled fence whose whole body is a delimited
+ *  display formula (which is how a mis-indented formula arrives). */
+function fenceMath(lang: string, text: string): string | null {
+  const name = lang.trim().toLowerCase();
+  const delimited = DELIMITED_MATH.exec(text);
+  if (delimited) {
+    if (!name || MATH_LANGS.has(name)) return (delimited[1] ?? delimited[2] ?? "").trim();
+    return null;
+  }
+  return MATH_LANGS.has(name) ? text.trim() : null;
+}
+
 // Types of marked's extension hooks, kept local to avoid a dependency on
 // its internals in the rest of the file.
 interface TokenizerThis {
@@ -99,10 +131,17 @@ interface Token {
 }
 
 marked.use({
-  extensions: [mathExtension, mermaidExtension],
+  extensions: [...mathExtension, svgExtension, mermaidExtension],
   renderer: {
-    // Other code fences render as before, escaped, with their language.
     code({ text, lang }: { text: string; lang?: string }) {
+      // A latex fence, or an indented formula, is math the model meant to
+      // show, not code to read.
+      const tex = fenceMath(lang ?? "", text);
+      if (tex) {
+        const i = mathStore.push({ tex, display: true }) - 1;
+        return `<div>%%LP-MATH-${i}%%</div>`;
+      }
+      // Other code fences render as before, escaped, with their language.
       const cls = (lang ?? "").trim() ? ` class="language-${(lang ?? "").trim()}"` : "";
       return `<pre><code${cls}>${escapeHtml(text)}</code></pre>`;
     },
@@ -120,16 +159,24 @@ const KEEP_TAGS = new Set([
 ]);
 
 /** The tags that leave with all their content. */
-const DROP_TAGS = new Set(["script", "style", "noscript", "template", "iframe", "frame", "frameset", "object", "embed", "applet", "form", "link", "meta", "base", "svg", "math"]);
+const DROP_TAGS = new Set(["script", "style", "noscript", "template", "iframe", "frame", "frameset", "object", "embed", "applet", "form", "link", "meta", "base", "math"]);
 
 /** sanitizeHtmlFragment keeps the safe markup of an HTML fragment: the
- *  allow-listed tags, a few harmless attributes, safe link and image URLs. */
+ *  allow-listed tags, a few harmless attributes, safe link and image URLs.
+ *  It also strips the stray breaks and empty blocks a model writes as
+ *  spacing: they render — and copy — as extra blank lines. */
 export function sanitizeHtmlFragment(html: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
 
   const clean = (el: Element) => {
-    for (const child of [...el.children]) clean(child);
     const tag = el.tagName.toLowerCase();
+    // An SVG is kept whole: its tags (path, g, …) are outside the allow-list,
+    // and it only renders safely as an isolated image.
+    if (tag === "svg") {
+      el.replaceWith(svgImg(el.ownerDocument, el));
+      return;
+    }
+    for (const child of [...el.children]) clean(child);
     if (DROP_TAGS.has(tag)) {
       el.remove();
       return;
@@ -160,6 +207,7 @@ export function sanitizeHtmlFragment(html: string): string {
     }
   };
   for (const el of [...doc.body.children]) clean(el);
+  cleanStraySpacing(doc.body);
   return doc.body.innerHTML;
 }
 
@@ -206,6 +254,14 @@ function replacePlaceholders(html: string): string {
       return src !== undefined
         ? `<div class="lpMermaid" data-lp-mermaid>${escapeHtml(src)}</div>`
         : whole;
+    })
+    .replace(/%%LP-SVG-(\d+)%%/g, (whole, i: string) => {
+      const src = svgStore[Number(i)];
+      if (src === undefined) return whole;
+      return (
+        renderSvgSource(src) ??
+        `<pre><code class="language-svg">${escapeHtml(src)}</code></pre>`
+      );
     });
 }
 
@@ -217,6 +273,7 @@ export function renderRich(text: string): string {
   if (!text) return "";
   mathStore.length = 0;
   mermaidStore.length = 0;
+  svgStore.length = 0;
   if (detectFormat(text) === "html") return sanitizeHtmlFragment(text);
   const html = marked.parse(text, { async: false, gfm: true, breaks: true });
   return replacePlaceholders(sanitizeHtmlFragment(typeof html === "string" ? html : ""));

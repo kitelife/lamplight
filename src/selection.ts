@@ -1,4 +1,5 @@
 import { diag } from "@/diag";
+import { inertSpace } from "@/html-clean";
 
 /**
  * wrapRange wraps every text node of a live Range in <mark class="lp-mark"
@@ -20,6 +21,10 @@ export function wrapRange(doc: Document, range: Range, id: number): boolean {
     if (!range.intersectsNode(t)) continue;
     const parent = t.parentElement;
     if (parent && /^(SCRIPT|STYLE|NOSCRIPT|TITLE)$/.test(parent.tagName)) continue;
+    // Whitespace between blocks renders nothing, but a mark around it — an
+    // inline box with padding — would take a line of its own: the list gaps
+    // in a selection would grow into empty lines.
+    if (inertSpace(t)) continue;
     texts.push(t);
   }
   if (texts.length === 0) return false;

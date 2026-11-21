@@ -1,0 +1,354 @@
+/**
+ * The six Inkstone flavors, carried over to the reader's token layer.
+ *
+ * Source: Inkstone (github.com/Konata9/inkstone, MIT) — a traditional Chinese
+ * palette for editors. Each flavor names one canvas, one interaction colour
+ * and one syntax set; the reader maps them onto its own surface, text, border
+ * and status tokens so the app chrome and the reading surfaces agree.
+ *
+ * "auto" stays in foundation.css: it is the app's original light/dark palette
+ * following the system. A flavor instead pins one appearance and repaints it.
+ */
+
+/* 玄墨 Xuanmo — 松烟墨打底，朱砂作批注（暗色 · 墨与纸） */
+:root[data-flavor="xuanmo"] {
+  color-scheme: dark;
+  --background: #14131a;
+  --surface: #1a1922;
+  --surface-raised: #22212c;
+  --surface-muted: #24222e;
+  --foreground: #d4cec4;
+  --text-secondary: #ada599;
+  --text-muted: #8b8597;
+  --border: #343240;
+  --border-subtle: #262430;
+  --border-strong: #4a4557;
+  --accent: #619ac3;
+  --accent-strong: #74a6ca;
+  --accent-subtle: color-mix(in oklab, #619ac3 14%, transparent);
+  --accent-foreground: #14131a;
+  --control-on: #619ac3;
+  --control-glyph: #14131a;
+  --control-track: #343240;
+  --control-track-hover: #4a4557;
+  --control-thumb: #d4cec4;
+  --control-thumb-on: #14131a;
+  --control-fill: #619ac3;
+  --tone-teal: #57c3c2;
+  --tone-sky: #619ac3;
+  --tone-orchid: #e45f6f;
+  --tone-violet: #c08eaf;
+  --tone-rose: #e25737;
+  --tone-amber: #f28e16;
+  --tone-green: #2bae85;
+  --success: #2bae85;
+  --warning: #f28e16;
+  --danger: #e25737;
+  --info: #619ac3;
+  --lp-accent: #619ac3;
+
+  /* The flavor's syntax set. The reader's Markdown frame copies these
+     onto the Prism variables it renders code with. */
+  --doc-code-plain: #d4cec4;
+  --doc-code-comment: #85809e;
+  --doc-code-punctuation: #8f899e;
+  --doc-code-keyword: #d8574a;
+  --doc-code-string: #2bae85;
+  --doc-code-number: #d6a01d;
+  --doc-code-function: #619ac3;
+  --doc-code-class: #c08eaf;
+  --doc-code-tag: #e45f6f;
+  --doc-code-attr: #d6a01d;
+  --doc-code-regex: #57c3c2;
+  --doc-code-deleted: #e25737;
+  --doc-code-inserted: #2bae85;
+}
+
+/* 玄墨 · 柔光 Xuanmo Dimmed — 同一方墨，把灯调暗一档（暗色 · 墨与纸） */
+:root[data-flavor="xuanmo-dimmed"] {
+  color-scheme: dark;
+  --background: #19181e;
+  --surface: #1e1d24;
+  --surface-raised: #24222b;
+  --surface-muted: #232129;
+  --foreground: #d8d2c6;
+  --text-secondary: #b0a99f;
+  --text-muted: #8f8996;
+  --border: #393643;
+  --border-subtle: #2a2832;
+  --border-strong: #4f4a5b;
+  --accent: #66a9c9;
+  --accent-strong: #78b3cf;
+  --accent-subtle: color-mix(in oklab, #66a9c9 14%, transparent);
+  --accent-foreground: #19181e;
+  --control-on: #66a9c9;
+  --control-glyph: #19181e;
+  --control-track: #393643;
+  --control-track-hover: #4f4a5b;
+  --control-thumb: #d8d2c6;
+  --control-thumb-on: #19181e;
+  --control-fill: #66a9c9;
+  --tone-teal: #0eb0c9;
+  --tone-sky: #66a9c9;
+  --tone-orchid: #de7897;
+  --tone-violet: #d6a01d;
+  --tone-rose: #e25737;
+  --tone-amber: #b78b26;
+  --tone-green: #69a794;
+  --success: #69a794;
+  --warning: #b78b26;
+  --danger: #e25737;
+  --info: #66a9c9;
+  --lp-accent: #66a9c9;
+
+  /* The flavor's syntax set. The reader's Markdown frame copies these
+     onto the Prism variables it renders code with. */
+  --doc-code-plain: #d8d2c6;
+  --doc-code-comment: #85809e;
+  --doc-code-punctuation: #837d90;
+  --doc-code-keyword: #c57f73;
+  --doc-code-string: #69a794;
+  --doc-code-number: #b78b26;
+  --doc-code-function: #66a9c9;
+  --doc-code-class: #d6a01d;
+  --doc-code-tag: #de7897;
+  --doc-code-attr: #d6a01d;
+  --doc-code-regex: #0eb0c9;
+  --doc-code-deleted: #e25737;
+  --doc-code-inserted: #69a794;
+}
+
+/* 宣纸 Xuanzhi — 生宣暖白，松烟写字，青绿设色（亮色 · 墨与纸） */
+:root[data-flavor="xuanzhi"] {
+  color-scheme: light;
+  --background: #f7f4ed;
+  --surface: #f1ece2;
+  --surface-raised: #eae3d5;
+  --surface-muted: #ede7db;
+  --foreground: #35322d;
+  --text-secondary: #5b564c;
+  --text-muted: #746b5e;
+  --border: #d6ccb9;
+  --border-subtle: #e7dfd1;
+  --border-strong: #b9ad97;
+  --accent: #0f59a4;
+  --accent-strong: #0d4e90;
+  --accent-subtle: color-mix(in oklab, #0f59a4 14%, transparent);
+  --accent-foreground: #f7f4ed;
+  --control-on: #0f59a4;
+  --control-glyph: #f7f4ed;
+  --control-track: #d6ccb9;
+  --control-track-hover: #b9ad97;
+  --control-thumb: #fffdf8;
+  --control-thumb-on: #fffdf8;
+  --control-fill: #0f59a4;
+  --tone-teal: #126e82;
+  --tone-sky: #0f59a4;
+  --tone-orchid: #b23c7a;
+  --tone-violet: #813c85;
+  --tone-rose: #c23142;
+  --tone-amber: #b14b28;
+  --tone-green: #1a6840;
+  --success: #1a6840;
+  --warning: #b14b28;
+  --danger: #c23142;
+  --info: #0f59a4;
+  --lp-accent: #0f59a4;
+
+  /* The flavor's syntax set. The reader's Markdown frame copies these
+     onto the Prism variables it renders code with. */
+  --doc-code-plain: #35322d;
+  --doc-code-comment: #65706f;
+  --doc-code-punctuation: #7b7365;
+  --doc-code-keyword: #c34435;
+  --doc-code-string: #1a6840;
+  --doc-code-number: #b14b28;
+  --doc-code-function: #0f59a4;
+  --doc-code-class: #813c85;
+  --doc-code-tag: #b23c7a;
+  --doc-code-attr: #806332;
+  --doc-code-regex: #126e82;
+  --doc-code-deleted: #c23142;
+  --doc-code-inserted: #1a6840;
+}
+
+/* 宣纸 · 柔光 Xuanzhi Dimmed — 陈纸的暖灰，墨色再深一分（亮色 · 墨与纸） */
+:root[data-flavor="xuanzhi-dimmed"] {
+  color-scheme: light;
+  --background: #e9e2d4;
+  --surface: #e3dbcb;
+  --surface-raised: #dcd3c1;
+  --surface-muted: #e0d8c7;
+  --foreground: #2f2b25;
+  --text-secondary: #4f4a40;
+  --text-muted: #665f53;
+  --border: #cbc0ab;
+  --border-subtle: #ded4c2;
+  --border-strong: #ada18a;
+  --accent: #144a74;
+  --accent-strong: #124166;
+  --accent-subtle: color-mix(in oklab, #144a74 14%, transparent);
+  --accent-foreground: #f3eee3;
+  --control-on: #144a74;
+  --control-glyph: #f3eee3;
+  --control-track: #cbc0ab;
+  --control-track-hover: #ada18a;
+  --control-thumb: #f1ebdf;
+  --control-thumb-on: #f1ebdf;
+  --control-fill: #144a74;
+  --tone-teal: #134857;
+  --tone-sky: #144a74;
+  --tone-orchid: #894276;
+  --tone-violet: #525288;
+  --tone-rose: #82111f;
+  --tone-amber: #873d24;
+  --tone-green: #1a6840;
+  --success: #1a6840;
+  --warning: #873d24;
+  --danger: #82111f;
+  --info: #144a74;
+  --lp-accent: #144a74;
+
+  /* The flavor's syntax set. The reader's Markdown frame copies these
+     onto the Prism variables it renders code with. */
+  --doc-code-plain: #2f2b25;
+  --doc-code-comment: #73575c;
+  --doc-code-punctuation: #736c5f;
+  --doc-code-keyword: #894e54;
+  --doc-code-string: #1a6840;
+  --doc-code-number: #66462a;
+  --doc-code-function: #144a74;
+  --doc-code-class: #525288;
+  --doc-code-tag: #894276;
+  --doc-code-attr: #645822;
+  --doc-code-regex: #134857;
+  --doc-code-deleted: #82111f;
+  --doc-code-inserted: #1a6840;
+}
+
+/* 沧海 Canghai — 深海暮色作底，青绿矿物铺开（暗色 · 海与瓷） */
+:root[data-flavor="canghai"] {
+  color-scheme: dark;
+  --background: #0d1822;
+  --surface: #12202b;
+  --surface-raised: #182833;
+  --surface-muted: #172733;
+  --foreground: #c8d4dd;
+  --text-secondary: #9aadbb;
+  --text-muted: #788d9f;
+  --border: #29404f;
+  --border-subtle: #1b2b36;
+  --border-strong: #3d5a6d;
+  --accent: #63bbd0;
+  --accent-strong: #76c3d6;
+  --accent-subtle: color-mix(in oklab, #63bbd0 14%, transparent);
+  --accent-foreground: #0d1822;
+  --control-on: #63bbd0;
+  --control-glyph: #0d1822;
+  --control-track: #29404f;
+  --control-track-hover: #3d5a6d;
+  --control-thumb: #c8d4dd;
+  --control-thumb-on: #0d1822;
+  --control-fill: #63bbd0;
+  --tone-teal: #57c3c2;
+  --tone-sky: #63bbd0;
+  --tone-orchid: #e45f6f;
+  --tone-violet: #c08eaf;
+  --tone-rose: #e25737;
+  --tone-amber: #d6a01d;
+  --tone-green: #1ba784;
+  --success: #1ba784;
+  --warning: #d6a01d;
+  --danger: #e25737;
+  --info: #63bbd0;
+  --lp-accent: #63bbd0;
+
+  /* The flavor's syntax set. The reader's Markdown frame copies these
+     onto the Prism variables it renders code with. */
+  --doc-code-plain: #c8d4dd;
+  --doc-code-comment: #648e93;
+  --doc-code-punctuation: #7f95a6;
+  --doc-code-keyword: #dc5e41;
+  --doc-code-string: #1ba784;
+  --doc-code-number: #d6a01d;
+  --doc-code-function: #63bbd0;
+  --doc-code-class: #c08eaf;
+  --doc-code-tag: #e45f6f;
+  --doc-code-attr: #d6a01d;
+  --doc-code-regex: #57c3c2;
+  --doc-code-deleted: #e25737;
+  --doc-code-inserted: #1ba784;
+}
+
+/* 青瓷 Qingci — 月白釉底，青灰题字，雨过天青（亮色 · 海与瓷） */
+:root[data-flavor="qingci"] {
+  color-scheme: light;
+  --background: #e8f0ec;
+  --surface: #e1eae4;
+  --surface-raised: #d9e3dc;
+  --surface-muted: #e2ebe5;
+  --foreground: #2b333e;
+  --text-secondary: #4f5b5a;
+  --text-muted: #5f6b67;
+  --border: #c7d5cc;
+  --border-subtle: #dbe6df;
+  --border-strong: #a8bab0;
+  --accent: #126e82;
+  --accent-strong: #106172;
+  --accent-subtle: color-mix(in oklab, #126e82 14%, transparent);
+  --accent-foreground: #f2f8f4;
+  --control-on: #126e82;
+  --control-glyph: #f2f8f4;
+  --control-track: #c7d5cc;
+  --control-track-hover: #a8bab0;
+  --control-thumb: #f2f8f4;
+  --control-thumb-on: #f2f8f4;
+  --control-fill: #126e82;
+  --tone-teal: #134857;
+  --tone-sky: #126e82;
+  --tone-orchid: #894276;
+  --tone-violet: #813c85;
+  --tone-rose: #82111f;
+  --tone-amber: #b14b28;
+  --tone-green: #1a6840;
+  --success: #1a6840;
+  --warning: #b14b28;
+  --danger: #82111f;
+  --info: #126e82;
+  --lp-accent: #126e82;
+
+  /* The flavor's syntax set. The reader's Markdown frame copies these
+     onto the Prism variables it renders code with. */
+  --doc-code-plain: #2b333e;
+  --doc-code-comment: #495c69;
+  --doc-code-punctuation: #6a7771;
+  --doc-code-keyword: #bc3a46;
+  --doc-code-string: #1a6840;
+  --doc-code-number: #66462a;
+  --doc-code-function: #126e82;
+  --doc-code-class: #813c85;
+  --doc-code-tag: #894276;
+  --doc-code-attr: #645822;
+  --doc-code-regex: #134857;
+  --doc-code-deleted: #82111f;
+  --doc-code-inserted: #1a6840;
+}
+
+/* The "soft" code palette becomes the flavor's syntax set; okaidia and
+   github stay explicit reader choices. Kept in one rule so a new flavor only
+   names its colors above. */
+:root[data-flavor][data-code-theme="soft"] {
+  --lp-code-plain: var(--doc-code-plain);
+  --lp-code-comment: var(--doc-code-comment);
+  --lp-code-punctuation: var(--doc-code-punctuation);
+  --lp-code-keyword: var(--doc-code-keyword);
+  --lp-code-string: var(--doc-code-string);
+  --lp-code-number: var(--doc-code-number);
+  --lp-code-function: var(--doc-code-function);
+  --lp-code-class: var(--doc-code-class);
+  --lp-code-tag: var(--doc-code-tag);
+  --lp-code-attr: var(--doc-code-attr);
+  --lp-code-regex: var(--doc-code-regex);
+  --lp-code-deleted: var(--doc-code-deleted);
+  --lp-code-inserted: var(--doc-code-inserted);
+}

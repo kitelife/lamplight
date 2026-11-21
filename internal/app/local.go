@@ -16,8 +16,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/egoist/mygo"
 )
 
 // localAssets serves the directory of a local HTML file to the reader, so
@@ -155,27 +153,6 @@ func newPrefix() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// OpenHTML asks the user for an HTML file and returns its path, "" when
-// canceled.
-func (d *Docs) OpenHTML(ctx context.Context) (string, error) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent:  mygo.CallerWindow(ctx),
-		Title:   "打开 HTML 文件",
-		Message: "选择要阅读的 HTML 文档",
-		Filters: []mygo.FileFilter{
-			{Name: "HTML 文档", Extensions: []string{"html", "htm"}},
-			{Name: "所有文件", Extensions: []string{"*"}},
-		},
-	})
-	if err != nil {
-		return "", err
-	}
-	if len(paths) == 0 {
-		return "", nil
-	}
-	return paths[0], nil
-}
-
 // ReadHTML opens a local HTML file for reading. Its directory is served
 // over loopback, so relative stylesheets, scripts, images and fonts load as
 // they do beside the file; remote URLs in it load as usual. A page whose
@@ -203,6 +180,7 @@ func (d *Docs) ReadHTML(ctx context.Context, path string) (FetchedDoc, error) {
 	doc := FetchedDoc{
 		URL:       pageURL,
 		HTML:      string(body),
+		Format:    formatHTML,
 		Title:     htmlTitle(body),
 		LocalPath: path,
 	}

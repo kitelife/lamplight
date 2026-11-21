@@ -9,9 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
 // newTestSettings returns settings that skip the on-disk load and use cfg.
@@ -240,6 +243,44 @@ func TestAnthropicCompleteMessagesSendsHistory(t *testing.T) {
 	}
 }
 
+func TestAskPromptsGuideDiagrams(t *testing.T) {
+	var systems []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			System string `json:"system"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		systems = append(systems, req.System)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer srv.Close()
+
+	l := newLLM(newTestSettings(Config{
+		Engine:    EngineProvider,
+		Providers: []Provider{{Name: "test", BaseURL: srv.URL, Token: "tok", Model: "m"}},
+	}))
+	out := &mygo.Channel[string]{}
+	if err := l.Ask(context.Background(), []Message{{Role: "user", Content: "why?"}}, out); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	if err := l.AskDocument(context.Background(), "why?", "text", out); err != nil {
+		t.Fatalf("AskDocument: %v", err)
+	}
+	if len(systems) != 2 {
+		t.Fatalf("requests = %d, want 2", len(systems))
+	}
+	for _, system := range systems {
+		for _, want := range []string{"ASCII art", "```mermaid", "```svg"} {
+			if !strings.Contains(system, want) {
+				t.Errorf("system prompt lacks %q: %s", want, system)
+			}
+		}
+	}
+}
+
 func TestNormalizeHistory(t *testing.T) {
 	// Empty turns drop; same-role neighbors merge; a broken role fails;
 	// an empty conversation fails; an assistant tail fails.
@@ -313,6 +354,43 @@ echo '{"type":"step_finish","part":{"reason":"stop"}}'
 	// (and the first one echoes the user's prompt).
 	if got.String() != "你好，世界。" {
 		t.Fatalf("deltas = %q", got.String())
+	}
+}
+
+func TestSplitArgs(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"", nil},
+		{"--attach http://localhost:4096", []string{"--attach", "http://localhost:4096"}},
+		{`--label "two words" --path 'a b'`, []string{"--label", "two words", "--path", "a b"}},
+		{`--path a\ b`, []string{"--path", "a b"}},
+		{`--empty ""  --flag`, []string{"--empty", "", "--flag"}},
+	}
+	for _, c := range cases {
+		if got := splitArgs(c.in); !slices.Equal(got, c.want) {
+			t.Errorf("splitArgs(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestLogoscodePassesExtraArgs(t *testing.T) {
+	bin := fakeLogoscode(t, `printf '{"type":"text_delta","delta":"%s"}\n' "$*"
+`)
+	l := newLLM(newTestSettings(Config{Engine: EngineLogoscode, Logoscode: LogoscodeConfig{Command: bin}}))
+	var got strings.Builder
+	cfg := LogoscodeConfig{Command: bin, ExtraArgs: "--attach http://localhost:4096"}
+	err := l.logoscode(context.Background(), cfg, "hi", func(s string) error {
+		got.WriteString(s)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("logoscode: %v", err)
+	}
+	want := "run --format json --attach http://localhost:4096 hi"
+	if got.String() != want {
+		t.Fatalf("args = %q, want %q", got.String(), want)
 	}
 }
 

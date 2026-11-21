@@ -3,6 +3,7 @@ import { clampResultFontSize, fontFamilyCss } from "@/result-font";
 import { Button } from "@/registry/components/button/button";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
 import { Textarea } from "@/registry/components/textarea/textarea";
+import { repairMermaid } from "@/mermaid-source";
 import { renderRich } from "@/rich-text";
 import { highlightCodeBlocks } from "@/prism";
 import type { ResultItem } from "@/types";
@@ -359,8 +360,8 @@ function RichAnswer({ id, content, onNavigate }: { id: string; content: string; 
   }, [rich]);
 
   // Mermaid diagrams render once the stream settles: half a diagram does
-  // not parse, so the source stays visible until mermaid can draw it.
-  // The library loads lazily; it never touches the main bundle.
+  // not parse, so the source stays visible until Pele can draw it. The
+  // library loads lazily; it never touches the main bundle.
   const bodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!rich || !rich.includes("data-lp-mermaid")) return;
@@ -369,19 +370,23 @@ function RichAnswer({ id, content, onNavigate }: { id: string; content: string; 
       void (async () => {
         const nodes = bodyRef.current?.querySelectorAll("[data-lp-mermaid]");
         if (!nodes || nodes.length === 0 || cancelled) return;
-        const mermaid = (await import("mermaid")).default;
-        mermaid.initialize({ startOnLoad: false, securityLevel: "strict" });
-        nodes.forEach((node, i) => {
+        const { render } = await import("pele");
+        // A parse failure must not leave an error diagram in the page; the
+        // block's own source is the fallback. A label Mermaid cannot read
+        // gets one repaired attempt before the source stays.
+        nodes.forEach((node) => {
+          if (cancelled || !node.isConnected) return;
           const src = node.textContent ?? "";
           if (!src.trim()) return;
-          void mermaid
-            .render(`lp-mermaid-${id}-${i}`, src)
-            .then(({ svg }) => {
-              if (!cancelled && node.isConnected) node.innerHTML = svg;
-            })
-            .catch(() => {
+          try {
+            node.innerHTML = render(src).svg;
+          } catch {
+            try {
+              node.innerHTML = render(repairMermaid(src)).svg;
+            } catch {
               /* the source stays visible while it does not parse */
-            });
+            }
+          }
         });
       })();
     }, 350);

@@ -3,10 +3,18 @@ package app
 import "testing"
 
 func TestNormalizeResultType(t *testing.T) {
-	cfg := Config{ResultFont: " Georgia ", ResultFontFallback: " PingFang SC "}
+	cfg := Config{
+		ResultFont:         " Georgia ",
+		ResultFontFallback: " PingFang SC ",
+		DocFont:            " Songti SC ",
+		DocFontFallback:    " Georgia ",
+	}
 	normalizeResultType(&cfg)
 	if cfg.ResultFont != "Georgia" || cfg.ResultFontFallback != "PingFang SC" {
 		t.Fatalf("font names were not trimmed: %+v", cfg)
+	}
+	if cfg.DocFont != "Songti SC" || cfg.DocFontFallback != "Georgia" {
+		t.Fatalf("document font names were not trimmed: %+v", cfg)
 	}
 	if cfg.ResultFontSize != defaultResultFontSize {
 		t.Fatalf("missing size = %d, want %d", cfg.ResultFontSize, defaultResultFontSize)
@@ -26,6 +34,50 @@ func TestNormalizeResultType(t *testing.T) {
 
 	if got := defaultConfig().ResultFontSize; got != defaultResultFontSize {
 		t.Fatalf("default size = %d, want %d", got, defaultResultFontSize)
+	}
+}
+
+func TestNormalizeDocWidth(t *testing.T) {
+	for _, c := range []struct {
+		in, want int
+	}{
+		{0, defaultDocWidth},
+		{-40, defaultDocWidth},
+		{100, minDocWidth},
+		{599, minDocWidth},
+		{900, 900},
+		{5000, maxDocWidth},
+	} {
+		cfg := Config{DocWidth: c.in}
+		normalizeDocWidth(&cfg)
+		if cfg.DocWidth != c.want {
+			t.Fatalf("normalizeDocWidth(%d) = %d, want %d", c.in, cfg.DocWidth, c.want)
+		}
+	}
+	if got := defaultConfig().DocWidth; got != defaultDocWidth {
+		t.Fatalf("default width = %d, want %d", got, defaultDocWidth)
+	}
+}
+
+func TestNormalizeTheme(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                    ThemeAuto,
+		" auto ":              ThemeAuto,
+		"xuanmo":              ThemeXuanmo,
+		"xuanmo-dimmed":       ThemeXuanmoDimmed,
+		"xuanzhi":             ThemeXuanzhi,
+		"xuanzhi-dimmed":      ThemeXuanzhiDimmed,
+		"canghai":             ThemeCanghai,
+		"qingci":              ThemeQingci,
+		"dracula":             ThemeAuto,
+		"<script>alert(1)</>": ThemeAuto,
+	} {
+		if got := normalizeTheme(in); got != want {
+			t.Fatalf("normalizeTheme(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := defaultConfig().Theme; got != ThemeAuto {
+		t.Fatalf("default theme = %q, want %q", got, ThemeAuto)
 	}
 }
 
