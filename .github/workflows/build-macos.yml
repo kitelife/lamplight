@@ -3,7 +3,8 @@ name: Build macOS
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    # Both "v1.0.0" and "1.0.0" release the version.
+    tags: ["v*", "[0-9]*"]
   workflow_dispatch:
 
 concurrency:
@@ -53,11 +54,9 @@ jobs:
           path: build/darwin-*/*.dmg
           if-no-files-found: error
 
-      # Pushing a v* tag opens a draft release with both disk images;
-      # publish it from the Releases page once they check out.
+      # Pushing a version tag publishes a release with both disk images.
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           files: build/darwin-*/*.dmg
-          draft: true
           generate_release_notes: true
