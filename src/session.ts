@@ -169,6 +169,10 @@ function savedResult(r: ResultItem): ResultItem {
     kind: r.kind,
     sessionId: r.sessionId,
     sourceText: r.sourceText,
+    // A selection's markup is small and keeps follow-ups structured after a
+    // reload. A document's can be tens of thousands of characters and is
+    // rebuilt when the document is opened again.
+    sourceMarkup: r.scope === "document" ? undefined : r.sourceMarkup,
     contextText: r.contextText,
     prompt: r.prompt,
     content: r.content,
@@ -282,6 +286,7 @@ function normalizeResult(value: unknown): ResultItem | null {
     kind: raw.kind,
     sessionId: typeof raw.sessionId === "number" ? raw.sessionId : undefined,
     sourceText: raw.sourceText,
+    sourceMarkup: typeof raw.sourceMarkup === "string" && raw.sourceMarkup ? raw.sourceMarkup : undefined,
     contextText: typeof raw.contextText === "string" && raw.contextText ? raw.contextText : undefined,
     prompt: typeof raw.prompt === "string" ? raw.prompt : undefined,
     content: typeof raw.content === "string" ? raw.content : "",

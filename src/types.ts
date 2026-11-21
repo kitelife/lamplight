@@ -19,6 +19,10 @@ export interface ResultItem {
    *  them into `turns`. New results do not set it. */
   sessionId?: number;
   sourceText: string;
+  /** The source's Markdown structure, sent to the model so a translation
+   *  can keep its paragraphs, headings and emphasis. The card still shows
+   *  `sourceText` and marks the plain selection in the document. */
+  sourceMarkup?: string;
   /** The paragraph the selection sat in, sent as context to the model.
    *  It is never shown in the card, which keeps `sourceText` alone. */
   contextText?: string;

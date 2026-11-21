@@ -56,6 +56,9 @@ const e2eArticle = `<!doctype html>
 <h1>E2E Article</h1>
 <p>The attention mechanism allows a model to focus on the relevant parts of the input when producing each element of the output.</p>
 <p id="target">Self-attention, also known as intra-attention, relates different positions of the same sequence to build a representation of that sequence.</p>
+<h2 id="styled">Styled Heading</h2>
+<p id="styled-para"><strong>Bold</strong> and <em>italic</em> with <code>code</code> and <a href="/rel">a link</a>.</p>
+<ul id="styled-list"><li>First item</li><li>Second item</li></ul>
 </body>
 </html>`
 
@@ -74,23 +77,6 @@ setTimeout(function () {
 </script>
 </body>
 </html>`
-
-// e2eStream is a valid Anthropic SSE stream answering with Chinese text.
-const e2eStream = `event: message_start
-data: {"type":"message_start"}
-
-event: content_block_delta
-data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"你好"}}
-
-event: content_block_delta
-data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"，"}}
-
-event: content_block_delta
-data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"世界。"}}
-
-event: message_stop
-data: {"type":"message_stop"}
-`
 
 // e2eSSE wraps text into one SSE stream.
 func e2eSSE(text string) string {
@@ -133,8 +119,10 @@ func TestMain(m *testing.M) {
 				io.WriteString(w, e2eSSE("**正文**翻译：\n\n- 第一段\n- 第二段\n\n公式 $$c^2 = a^2 + b^2$$"))
 				return
 			}
+			// A selection translation answers in Markdown too, to prove the
+			// card renders its emphasis rather than showing the markers.
 			w.Header().Set("Content-Type", "text/event-stream")
-			io.WriteString(w, e2eStream)
+			io.WriteString(w, e2eSSE("**你好**，世界。"))
 			return
 		}
 		// An ask: answer with Markdown (to exercise rich rendering), with
@@ -397,6 +385,68 @@ func TestE2EReadTranslate(t *testing.T) {
 		const card = document.querySelector('article');
 		return !!card && /世界。/.test(card.innerText);
 	})()`)
+
+	if errs := pageErrors(t, p); errs != "" {
+		t.Fatalf("e2e: page errors: %s", errs)
+	}
+}
+
+// TestE2ESelectionMarkup translates a selection that carries a heading,
+// emphasis, code and a list: the model must receive that structure as
+// Markdown, and the card must render the translated emphasis.
+func TestE2ESelectionMarkup(t *testing.T) {
+	w := newE2EWindow(t)
+	p := w.Page()
+
+	waitFor(t, p, `document.querySelector('input[aria-label="文档地址"]')`)
+	eval(t, p, fmt.Sprintf(`(() => {
+		const input = document.querySelector('input[aria-label="文档地址"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, %q);
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+		input.closest('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+	})()`, articleURL))
+	waitFor(t, p, e2eFrameReady("#styled"))
+	e2eProbe(t, p)
+
+	// Select the styled section as one range: a heading, a formatted
+	// paragraph and a list.
+	eval(t, p, `(() => {
+		const f = document.querySelector('iframe');
+		const d = f.contentDocument, w = f.contentWindow;
+		const start = d.getElementById('styled');
+		const end = d.getElementById('styled-list');
+		const range = d.createRange();
+		range.setStart(start, 0);
+		range.setEnd(end, end.childNodes.length);
+		const sel = w.getSelection();
+		sel.removeAllRanges();
+		sel.addRange(range);
+		end.dispatchEvent(new w.MouseEvent('mouseup', {bubbles: true}));
+	})()`)
+	waitFor(t, p, `[...document.querySelectorAll('button')].some(b => b.textContent.trim() === '翻译')`)
+	clickButton(t, p, "翻译")
+
+	// The translated emphasis renders, not its Markdown markers.
+	waitFor(t, p, `(() => {
+		const card = document.querySelector('article[data-lp-kind="translate"]');
+		const strong = card && card.querySelector('[data-lp-rich] strong');
+		return !!strong && strong.textContent.indexOf('你好') >= 0;
+	})()`)
+
+	body := lastLLMRequest()
+	for _, want := range []string{
+		"## Styled Heading",
+		"**Bold**",
+		"*italic*",
+		"`code`",
+		"- First item",
+		articleURL + "/rel",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("translation request misses %q: %s", want, body)
+		}
+	}
 
 	if errs := pageErrors(t, p); errs != "" {
 		t.Fatalf("e2e: page errors: %s", errs)
@@ -1075,16 +1125,17 @@ func TestE2ETranslateFollowup(t *testing.T) {
 	clickButton(t, p, "发送")
 
 	// The follow-up nests in the translation's own card. The mock answers
-	// with its message count: source + translation + question.
+	// with its message count: source + translation + question. Both the
+	// translation and the follow-up are rich bodies now.
 	waitFor(t, p, `(() => {
 		const card = document.querySelector('article[data-lp-kind="translate"]');
 		if (!card) return false;
 		const rich = card.querySelectorAll('[data-lp-rich]');
-		return rich.length === 1 && rich[0].innerText.indexOf('历史 3 条') >= 0;
+		return rich.length === 2 && rich[rich.length - 1].innerText.indexOf('历史 3 条') >= 0;
 	})()`)
 
 	body := lastLLMRequest()
-	for _, want := range []string{"Translate this text into Chinese", "你好，世界。", "继续解释"} {
+	for _, want := range []string{"Translate this text into Chinese", "**你好**，世界。", "继续解释"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("follow-up request misses %q: %s", want, body)
 		}

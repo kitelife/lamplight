@@ -32,6 +32,7 @@ import {
 } from "@/session";
 import { wrapRange } from "@/selection";
 import { paragraphAround } from "@/paragraph";
+import { selectionMarkup } from "@/doc-markup";
 import { HtmlView } from "@/html-view";
 import { ResultsPanel } from "@/results-panel";
 import { SettingsDialog } from "@/settings-dialog";
@@ -150,7 +151,10 @@ const askUserTurn = (text: string, prompt: string, scope?: ResultItem["scope"], 
 function historyFromCard(card: ResultItem): Message[] {
   const msgs: Message[] = [];
   const first = card.kind === "translate" ? card.prompt || "Translate this text into Chinese." : (card.prompt ?? "");
-  msgs.push({ role: "user", content: askUserTurn(card.sourceText, first, card.scope, card.contextText) });
+  // A translation is continued in the format it was asked in, markup and
+  // all, so the model keeps the structure it was told to preserve.
+  const source = card.kind === "translate" ? (card.sourceMarkup ?? card.sourceText) : card.sourceText;
+  msgs.push({ role: "user", content: askUserTurn(source, first, card.scope, card.contextText) });
   if (card.content) msgs.push({ role: "assistant", content: card.content });
   for (const turn of card.turns ?? []) {
     msgs.push({ role: "user", content: turn.prompt });
@@ -918,6 +922,16 @@ export default function App() {
           console.error("[lamplight] paragraph context failed:", err);
         }
       }
+      // Read the selection's structure before the marks split its text nodes.
+      // A plain passage returns "", and the model gets the text as before.
+      let sourceMarkup = "";
+      if (kind === "translate") {
+        try {
+          sourceMarkup = selectionMarkup(range);
+        } catch (err) {
+          console.error("[lamplight] selection markup failed:", err);
+        }
+      }
       try {
         wrapRange(doc, range, id);
       } catch (err) {
@@ -941,6 +955,7 @@ export default function App() {
         id,
         kind,
         sourceText: text,
+        sourceMarkup: sourceMarkup || undefined,
         contextText: context || undefined,
         prompt,
         content: "",
@@ -953,7 +968,7 @@ export default function App() {
         const history: Message[] = [{ role: "user", content: askUserTurn(text, prompt ?? "", undefined, context) }];
         streamResult(tabId, id, kind, (d) => llmAsk(history, d));
       } else {
-        streamResult(tabId, id, kind, (d) => llmTranslate(text, context, d));
+        streamResult(tabId, id, kind, (d) => llmTranslate(sourceMarkup || text, context, d));
       }
     },
     [streamResult, focusResult],
@@ -963,7 +978,7 @@ export default function App() {
    *  captured body and finds the main article itself. There is no selection
    *  range, so these results carry no mark. */
   const runDocumentAction = useCallback(
-    (tabId: number, kind: "translate" | "ask", text: string, prompt?: string) => {
+    (tabId: number, kind: "translate" | "ask", text: string, prompt?: string, markup?: string) => {
       const body = text.trim();
       if (!body) return;
       const id = resultSeq++;
@@ -971,6 +986,7 @@ export default function App() {
         id,
         kind,
         sourceText: body,
+        sourceMarkup: kind === "translate" ? markup || undefined : undefined,
         prompt,
         content: "",
         status: "streaming",
@@ -981,7 +997,7 @@ export default function App() {
       if (kind === "ask") {
         streamResult(tabId, id, "ask", (d) => llmAskDocument(prompt ?? "", body, d));
       } else {
-        streamResult(tabId, id, "translate", (d) => llmTranslateDocument(body, d));
+        streamResult(tabId, id, "translate", (d) => llmTranslateDocument(markup || body, d));
       }
     },
     [streamResult, focusResult],
@@ -1543,7 +1559,7 @@ interface TabContentProps {
   onOpenRecent: (tabId: number, doc: RecentDoc) => void;
   onRemoveRecent: (doc: RecentDoc) => void;
   onAction: (tabId: number, kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) => void;
-  onDocumentAction: (tabId: number, kind: "translate" | "ask", text: string, prompt?: string) => void;
+  onDocumentAction: (tabId: number, kind: "translate" | "ask", text: string, prompt?: string, markup?: string) => void;
   onFollowup: (tabId: number, resultId: number, prompt: string) => void;
   onRemoveResult: (tabId: number, id: number) => void;
   onClearResults: (tabId: number) => void;
@@ -1558,8 +1574,8 @@ function TabContent(props: TabContentProps) {
   const { tab } = props;
   const action = (kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) =>
     props.onAction(tab.id, kind, text, doc, range, prompt);
-  const docAction = (kind: "translate" | "ask", text: string, prompt?: string) =>
-    props.onDocumentAction(tab.id, kind, text, prompt);
+  const docAction = (kind: "translate" | "ask", text: string, prompt?: string, markup?: string) =>
+    props.onDocumentAction(tab.id, kind, text, prompt, markup);
 
   return (
     <section className={styles.tabContent + (props.visible ? "" : " " + styles.hidden)}>

@@ -281,6 +281,66 @@ func TestAskPromptsGuideDiagrams(t *testing.T) {
 	}
 }
 
+func TestTranslatePromptsPreserveMarkup(t *testing.T) {
+	var systems []string
+	var users []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			System   string `json:"system"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		systems = append(systems, req.System)
+		if len(req.Messages) > 0 {
+			users = append(users, req.Messages[0].Content)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer srv.Close()
+
+	l := newLLM(newTestSettings(Config{
+		Engine:    EngineProvider,
+		Providers: []Provider{{Name: "test", BaseURL: srv.URL, Token: "tok", Model: "m"}},
+	}))
+	out := &mygo.Channel[string]{}
+	selection := "## Title\n\n**bold** and *italic* with `code`."
+	document := "## Title\n\n- first\n- second"
+	if err := l.Translate(context.Background(), selection, "context", out); err != nil {
+		t.Fatalf("Translate: %v", err)
+	}
+	if err := l.TranslateDocument(context.Background(), document, out); err != nil {
+		t.Fatalf("TranslateDocument: %v", err)
+	}
+	if len(systems) != 2 {
+		t.Fatalf("requests = %d, want 2", len(systems))
+	}
+	for _, system := range systems {
+		for _, want := range []string{"Markdown", "heading levels", "fenced code", "list type and nesting"} {
+			if !strings.Contains(system, want) {
+				t.Errorf("system prompt lacks %q: %s", want, system)
+			}
+		}
+	}
+	// The e2e mock recognizes whole-document translations by this phrase.
+	if !strings.Contains(systems[1], "main article body") {
+		t.Errorf("document prompt lacks %q: %s", "main article body", systems[1])
+	}
+	if len(users) != 2 {
+		t.Fatalf("user turns = %d, want 2", len(users))
+	}
+	if !strings.Contains(users[0], selection) {
+		t.Errorf("selection markup not sent verbatim: %q", users[0])
+	}
+	if !strings.Contains(users[1], document) {
+		t.Errorf("document markup not sent verbatim: %q", users[1])
+	}
+}
+
 func TestNormalizeHistory(t *testing.T) {
 	// Empty turns drop; same-role neighbors merge; a broken role fails;
 	// an empty conversation fails; an assistant tail fails.

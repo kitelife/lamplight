@@ -300,7 +300,9 @@ function ResultCard({
               </div>
             ) : result.status === "streaming" && !result.content ? (
               <Skeleton label="正在生成" lines={3} />
-            ) : result.kind === "ask" || result.scope === "document" ? (
+            ) : result.kind !== "note" ? (
+              // A translation keeps the source's Markdown structure, so it
+              // renders with the same rich styles as an answer.
               <RichAnswer id={`card-${result.id}`} content={result.content} onNavigate={onNavigate} />
             ) : (
               <p className={styles.cardContent}>{result.content}</p>
