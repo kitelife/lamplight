@@ -14,7 +14,8 @@ jobs:
   build:
     # An arm64 runner builds both targets: Go cross-compiles darwin/amd64,
     # and signing and the disk images only need macOS, not the target arch.
-    runs-on: macos-14
+    # GitHub retired the macos-14 image on 2026-11-02.
+    runs-on: macos-15
     timeout-minutes: 40
     permissions:
       contents: write # for the draft release of a v* tag
