@@ -45,8 +45,11 @@ type Message struct {
 
 // diagramRules is added to the system prompt of the ask and follow-up
 // conversations. The reader draws a mermaid or SVG fence as a diagram, so a
-// drawing must arrive as one of those sources rather than as text.
-const diagramRules = " If a diagram helps, never draw it with ASCII art, box-drawing characters or a plain-text sketch. Choose mermaid for flowcharts, sequence, class, state, ER, Gantt and other node-and-edge diagrams, and inline SVG for free-form or precise layouts. Output the drawing directly as its source in a fenced code block — ```mermaid or ```svg — never as a description of it."
+// drawing must arrive as one of those sources rather than as text. A formula
+// in a mermaid label must be delimited LaTeX, or the drawing cannot typeset
+// it.
+const diagramRules = " If a diagram helps, never draw it with ASCII art, box-drawing characters or a plain-text sketch. Choose mermaid for flowcharts, sequence, class, state, ER, Gantt and other node-and-edge diagrams, and inline SVG for free-form or precise layouts. Output the drawing directly as its source in a fenced code block — ```mermaid or ```svg — never as a description of it." +
+	" When a mermaid node or edge label carries a mathematical formula — including subscripts, superscripts, fractions, roots, sums and Greek letters — write it as LaTeX inside the label wrapped in $$…$$, for example A[\"$$h_t$$\"] or B -->|\"$$\\frac{a}{b}$$\"|; do not leave it as bare _ or ^ text or as Unicode symbols."
 
 // Translate renders the selected English text into Chinese, streaming the
 // result. context is the paragraph the selection sat in: it helps resolve

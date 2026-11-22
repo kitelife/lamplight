@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -77,6 +78,12 @@ type Config struct {
 	// "xuanmo-dimmed", "xuanzhi", "xuanzhi-dimmed", "canghai" and "qingci"
 	// are the Inkstone flavors.
 	Theme string `json:"theme"`
+	// MarkStyle is how the source text of a result is marked: "block" paints
+	// a colour behind it, "underline" draws a line under it.
+	MarkStyle string `json:"markStyle"`
+	// MarkColor is the color of that mark as "#rrggbb"; "" follows the
+	// appearance's accent color.
+	MarkColor string `json:"markColor"`
 }
 
 // The reading assistant's body size, kept in the range its setting offers.
@@ -158,6 +165,36 @@ func normalizeCodeTheme(theme string) string {
 	}
 }
 
+// How a selection's source text is marked in a document.
+const (
+	// MarkStyleBlock paints a colour block behind the text.
+	MarkStyleBlock = "block"
+	// MarkStyleUnderline draws a line beneath the text.
+	MarkStyleUnderline = "underline"
+)
+
+// normalizeMarkStyle maps an unknown or empty style to the colour block.
+func normalizeMarkStyle(style string) string {
+	if strings.TrimSpace(style) == MarkStyleUnderline {
+		return MarkStyleUnderline
+	}
+	return MarkStyleBlock
+}
+
+// markColorPattern accepts the "#rgb" and "#rrggbb" forms the color picker
+// writes; anything else falls back to the appearance's accent color.
+var markColorPattern = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
+
+// normalizeMarkColor keeps a valid hex color and maps anything else to "",
+// which follows the appearance's accent color.
+func normalizeMarkColor(color string) string {
+	c := strings.TrimSpace(color)
+	if !markColorPattern.MatchString(c) {
+		return ""
+	}
+	return strings.ToLower(c)
+}
+
 func defaultConfig() Config {
 	return Config{
 		Engine: EngineProvider,
@@ -171,6 +208,7 @@ func defaultConfig() Config {
 		DocWidth:       defaultDocWidth,
 		CodeTheme:      CodeThemeSoft,
 		Theme:          ThemeAuto,
+		MarkStyle:      MarkStyleBlock,
 	}
 }
 
@@ -278,6 +316,8 @@ func (s *Settings) load() error {
 		normalizeDocWidth(&s.cfg)
 		s.cfg.CodeTheme = normalizeCodeTheme(s.cfg.CodeTheme)
 		s.cfg.Theme = normalizeTheme(s.cfg.Theme)
+		s.cfg.MarkStyle = normalizeMarkStyle(s.cfg.MarkStyle)
+		s.cfg.MarkColor = normalizeMarkColor(s.cfg.MarkColor)
 	})
 	return s.err
 }
@@ -313,6 +353,8 @@ func (s *Settings) Save(cfg Config) error {
 	normalizeDocWidth(&cfg)
 	cfg.CodeTheme = normalizeCodeTheme(cfg.CodeTheme)
 	cfg.Theme = normalizeTheme(cfg.Theme)
+	cfg.MarkStyle = normalizeMarkStyle(cfg.MarkStyle)
+	cfg.MarkColor = normalizeMarkColor(cfg.MarkColor)
 	if err := validateProxy(cfg.Proxy); err != nil {
 		return err
 	}

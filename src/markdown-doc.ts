@@ -16,7 +16,10 @@
 import { Marked } from "marked";
 import { cleanStraySpacing } from "@/html-clean";
 import { calloutExtension } from "@/markdown-callout";
+import { emphasisTokenizer } from "@/markdown-emphasis";
 import { mathExtensions } from "@/markdown-math";
+import { flattenForeignObjects, katexMath, normalizeMermaidMath } from "@/mermaid-math";
+import { repairMermaid } from "@/mermaid-source";
 import { sanitizeHtml } from "@/sanitize";
 import { renderSvgSource } from "@/svg-embed";
 import prismThemeCss from "./prism-theme.css?inline";
@@ -38,6 +41,7 @@ const md = new Marked({
   gfm: true,
   breaks: false,
   extensions: [calloutExtension, ...mathExtensions(mathText)],
+  tokenizer: emphasisTokenizer,
 });
 
 /** The Markdown extensions a document may go by. */
@@ -239,16 +243,21 @@ function replaceWithHtml(el: Element, html: string): boolean {
 
 /**
  * renderMermaid draws one mermaid fence with Pele, which returns the SVG
- * synchronously; the diagram then rides in an <img>, the reader's isolated
- * rendering context. The library is sizeable and most documents have no
- * diagram, so it loads on first use. A diagram that does not parse keeps
- * its source readable.
+ * synchronously. Label formulas are MathML in a foreignObject, which an
+ * <img> of a data: URL would not render, so the diagram is inlined. The
+ * library is sizeable and most documents have no diagram, so it loads on
+ * first use. A diagram that does not parse keeps its source readable.
  */
 async function renderMermaid(source: string): Promise<string | null> {
   if (!source.trim()) return null;
+  const mermaid = normalizeMermaidMath(source);
   try {
     const { render } = await import("pele");
-    return renderSvgSource(render(source).svg);
+    try {
+      return flattenForeignObjects(render(mermaid, { math: katexMath }).svg);
+    } catch {
+      return flattenForeignObjects(render(repairMermaid(mermaid), { math: katexMath }).svg);
+    }
   } catch {
     return null;
   }
@@ -314,8 +323,8 @@ async function prepare(bodyHtml: string): Promise<string> {
       continue;
     }
     if (lang === "mermaid") {
-      const img = await renderMermaid(code.textContent ?? "");
-      if (img) replaceWithHtml(pre, `<div class="lpMermaid">${img}</div>`);
+      const svg = await renderMermaid(code.textContent ?? "");
+      if (svg) replaceWithHtml(pre, `<div class="lpMermaid"><div class="lpSvg">${svg}</div></div>`);
     }
   }
   breakCalloutLines(doc.body);

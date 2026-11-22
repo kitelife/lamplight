@@ -20,9 +20,10 @@ export function paragraphAround(range: Range, selected: string): string {
   if (!doc || !start) return "";
 
   // A PDF's text layer has no paragraphs in its markup: its lines are
-  // absolutely positioned spans, so they are grouped here instead.
+  // absolutely positioned spans, so they are grouped here instead. The
+  // context covers the whole selection, not just the paragraph it starts in.
   const page = start.closest("[data-lp-pdf-page]");
-  if (page) return usableText(pdfParagraph(page, range), selected);
+  if (page) return usableText(pdfParagraphsAround(range).join("\n\n"), selected);
 
   for (let el: Element | null = start; el && el !== doc.body && el !== doc.documentElement; el = el.parentElement) {
     if (!isBlock(el)) continue;
@@ -104,8 +105,10 @@ function collapse(text: string): string {
 
 /** One visible run of text in a PDF's text layer. */
 interface PdfItem {
-  node: Text;
   text: string;
+  /** The part of text the selection covers; empty when it covers none. */
+  selectedText: string;
+  selected: boolean;
   left: number;
   right: number;
   top: number;
@@ -122,26 +125,49 @@ interface PdfLine {
   height: number;
 }
 
-/** pdfParagraph reconstructs the paragraph around a selection in a PDF's
- *  absolutely positioned text layer: items are grouped into lines, and
- *  neighboring lines of the same column into a paragraph. */
-function pdfParagraph(page: Element, range: Range): string {
-  const win = page.ownerDocument.defaultView;
-  if (!win) return rawText(page);
+/** pdfPagesInRange lists the PDF pages a selection touches, in reading order. */
+function pdfPagesInRange(range: Range): Element[] {
+  const doc = range.startContainer.ownerDocument;
+  if (!doc) return [];
+  return Array.from(doc.querySelectorAll("[data-lp-pdf-page]")).filter((page) =>
+    range.intersectsNode(page),
+  );
+}
 
+/** selectedTextOf is the part of a text node a range covers. */
+function selectedTextOf(node: Text, range: Range): string {
+  const value = node.nodeValue ?? "";
+  const start = node === range.startContainer ? Math.min(range.startOffset, value.length) : 0;
+  const end =
+    node === range.endContainer
+      ? Math.max(start, Math.min(range.endOffset, value.length))
+      : value.length;
+  return value.slice(start, end);
+}
+
+/** pdfPageLines reads a PDF page's text layer into lines: items are grouped
+ *  into lines, and each item records the part a range covers, if any. */
+function pdfPageLines(page: Element, range?: Range): PdfLine[] {
+  const doc = page.ownerDocument;
   const items: PdfItem[] = [];
-  const walker = page.ownerDocument.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+  const walker = doc.createTreeWalker(page, NodeFilter.SHOW_TEXT);
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const node = n as Text;
     const value = node.nodeValue ?? "";
     if (!value.trim()) continue;
     const parent = node.parentElement;
     if (parent && /^(SCRIPT|STYLE|NOSCRIPT|TITLE)$/.test(parent.tagName)) continue;
-    const r = rangeRect(page.ownerDocument, node);
+    const r = rangeRect(doc, node);
     if (!r || (r.width === 0 && r.height === 0)) continue;
+    const selectedText = !range
+      ? value
+      : range.intersectsNode(node)
+        ? selectedTextOf(node, range)
+        : "";
     items.push({
-      node,
       text: value,
+      selectedText,
+      selected: selectedText.trim() !== "",
       left: r.left,
       right: r.right,
       top: r.top,
@@ -149,29 +175,77 @@ function pdfParagraph(page: Element, range: Range): string {
       height: r.height,
     });
   }
-  if (items.length === 0) return rawText(page);
+  return items.length ? groupLines(items) : [];
+}
 
-  const lines = groupLines(items);
-  const start = range.startContainer;
-  const at = lines.findIndex((line) =>
-    line.items.some(
-      (item) =>
-        item.node === start ||
-        (start.nodeType === Node.ELEMENT_NODE && (start as Element).contains(item.node)),
-    ),
-  );
-  if (at < 0) return rawText(page);
+/**
+ * pdfSelectionParagraphs rebuilds the paragraphs a selection covers in PDF
+ * text layers. The layer has no paragraph markup, so the selected lines are
+ * grouped by their vertical gaps; each paragraph is one string.
+ */
+export function pdfSelectionParagraphs(range: Range): string[] {
+  const paragraphs: string[] = [];
+  for (const page of pdfPagesInRange(range)) {
+    let current: string[] = [];
+    let prev: PdfLine | null = null;
+    for (const line of pdfPageLines(page, range)) {
+      if (!line.items.some((item) => item.selected)) continue;
+      const text = lineText(line, true);
+      if (!text) continue;
+      if (prev && !isSameParagraph(prev, line)) {
+        if (current.length) paragraphs.push(current.join(" "));
+        current = [];
+      }
+      current.push(text);
+      prev = line;
+    }
+    if (current.length) paragraphs.push(current.join(" "));
+  }
+  return paragraphs;
+}
 
-  let first = at;
-  let last = at;
-  const baseline = lines[at]!;
-  while (first > 0 && isSameParagraph(lines[first - 1]!, lines[first]!)) first--;
-  while (last + 1 < lines.length && isSameParagraph(lines[last]!, lines[last + 1]!)) last++;
-
-  const parts: string[] = [];
-  for (let i = first; i <= last; i++) parts.push(lineText(lines[i]!));
-  const text = parts.join(" ");
-  return text || lineText(baseline);
+/**
+ * pdfParagraphsAround returns the paragraphs a selection touches, widened to
+ * the whole first and last paragraph: the context a request carries.
+ */
+export function pdfParagraphsAround(range: Range): string[] {
+  const pages = pdfPagesInRange(range);
+  const paragraphs: string[] = [];
+  for (let p = 0; p < pages.length; p++) {
+    const lines = pdfPageLines(pages[p]!, range);
+    const firstSelected = lines.findIndex((line) => line.items.some((item) => item.selected));
+    if (firstSelected < 0) continue;
+    let lastSelected = firstSelected;
+    for (let i = lines.length - 1; i > firstSelected; i--) {
+      if (lines[i]!.items.some((item) => item.selected)) {
+        lastSelected = i;
+        break;
+      }
+    }
+    // The selection is contiguous, so only its first and last page can cut
+    // a paragraph; a middle page is covered whole and needs no widening.
+    let first = firstSelected;
+    let last = lastSelected;
+    if (p === 0) {
+      while (first > 0 && isSameParagraph(lines[first - 1]!, lines[first]!)) first--;
+    }
+    if (p === pages.length - 1) {
+      while (last + 1 < lines.length && isSameParagraph(lines[last]!, lines[last + 1]!)) last++;
+    }
+    let current: string[] = [];
+    for (let i = first; i <= last; i++) {
+      const line = lines[i]!;
+      const text = lineText(line);
+      if (!text) continue;
+      if (i > first && !isSameParagraph(lines[i - 1]!, line)) {
+        if (current.length) paragraphs.push(current.join(" "));
+        current = [];
+      }
+      current.push(text);
+    }
+    if (current.length) paragraphs.push(current.join(" "));
+  }
+  return paragraphs;
 }
 
 /** rangeRect is the viewport rect of one text node. */
@@ -240,12 +314,15 @@ function isSameParagraph(prev: PdfLine, line: PdfLine): boolean {
 }
 
 /** lineText joins the items of a PDF line, adding the spaces the text layer
- *  leaves implicit between positioned runs. */
-function lineText(line: PdfLine): string {
+ *  leaves implicit between positioned runs. With selectedOnly it keeps just
+ *  the part of each item the selection covers. */
+function lineText(line: PdfLine, selectedOnly = false): string {
   let out = "";
   let prev: PdfItem | null = null;
   for (const item of line.items) {
-    const text = item.text;
+    if (selectedOnly && !item.selected) continue;
+    const text = selectedOnly ? item.selectedText : item.text;
+    if (!text) continue;
     if (!out) {
       out = text;
     } else {

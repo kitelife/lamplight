@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { Button } from "@/registry/components/button/button";
 import { Input } from "@/registry/components/input/input";
 import type { Config, Provider } from "@/mygo";
@@ -6,6 +6,13 @@ import { DEFAULT_RESULT_FONT_SIZE, MAX_RESULT_FONT_SIZE, MIN_RESULT_FONT_SIZE, c
 import { DEFAULT_DOC_WIDTH, MAX_DOC_WIDTH, MIN_DOC_WIDTH, clampDocWidth } from "@/doc-width";
 import { DEFAULT_DOC_FONT_SIZE, MAX_DOC_FONT_SIZE, MIN_DOC_FONT_SIZE, clampDocFontSize } from "@/doc-font";
 import { THEME_OPTIONS, normalizeTheme } from "@/theme";
+import {
+  DEFAULT_MARK_COLOR,
+  MARK_COLORS,
+  MARK_STYLE_OPTIONS,
+  normalizeMarkColor,
+  normalizeMarkStyle,
+} from "@/mark-style";
 import { listSystemFonts } from "@/system-fonts";
 import styles from "./app.module.css";
 
@@ -38,6 +45,8 @@ const emptyDraft = (): Config => ({
   docWidth: DEFAULT_DOC_WIDTH,
   codeTheme: "soft",
   theme: "auto",
+  markStyle: "block",
+  markColor: "",
 });
 
 /** The code highlight themes an answer's code blocks may wear. */
@@ -73,6 +82,8 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
       docWidth: clampDocWidth(config.docWidth),
       codeTheme: codeThemes.some((t) => t.value === config.codeTheme) ? config.codeTheme : "soft",
       theme: normalizeTheme(config.theme),
+      markStyle: normalizeMarkStyle(config.markStyle),
+      markColor: normalizeMarkColor(config.markColor),
     });
     setError("");
   }, [open, config]);
@@ -112,6 +123,20 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
   const previewDocFamily = fontFamilyCss(draft.docFont, draft.docFontFallback);
   const previewSize = clampResultFontSize(draft.resultFontSize);
   const previewDocSize = clampDocFontSize(draft.docFontSize);
+  const previewMarkColor = normalizeMarkColor(draft.markColor) || "var(--lp-accent, #8b7cf8)";
+  const markPreviewStyle: CSSProperties =
+    normalizeMarkStyle(draft.markStyle) === "underline"
+      ? {
+          textDecorationLine: "underline",
+          textDecorationColor: previewMarkColor,
+          textDecorationThickness: "2px",
+          textUnderlineOffset: "0.18em",
+        }
+      : {
+          background: `color-mix(in srgb, ${previewMarkColor} 24%, transparent)`,
+          borderRadius: "2px",
+          padding: "0 2px",
+        };
   // The installed families plus whatever the configuration already names,
   // so a font missing on this machine stays selectable instead of vanishing.
   const fontNames = new Set(systemFonts ?? []);
@@ -171,6 +196,8 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
       docFontSize: clampDocFontSize(draft.docFontSize),
       docWidth: clampDocWidth(draft.docWidth),
       theme: normalizeTheme(draft.theme),
+      markStyle: normalizeMarkStyle(draft.markStyle),
+      markColor: normalizeMarkColor(draft.markColor),
     };
     if (providers.length > 0 && cfg.activeIndex >= providers.length) cfg.activeIndex = 0;
     onSave(cfg);
@@ -214,6 +241,73 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
               </button>
             ))}
           </div>
+        </section>
+
+        <section className={styles.proxySection}>
+          <div className={styles.proxyHead}>
+            <h3 className={styles.proxyTitle}>划选标记</h3>
+            <p className={styles.proxyHint}>翻译或提问时，原文中选中的文字如何标出；颜色可跟随主题，也可自行选择</p>
+          </div>
+          <div className={styles.engineOptions}>
+            {MARK_STYLE_OPTIONS.map((option) => (
+              <label
+                key={option.value}
+                className={
+                  styles.engineOption +
+                  (normalizeMarkStyle(draft.markStyle) === option.value ? " " + styles.engineOptionActive : "")
+                }
+              >
+                <input
+                  type="radio"
+                  name="mark-style"
+                  checked={normalizeMarkStyle(draft.markStyle) === option.value}
+                  onChange={() => setDraft((d) => ({ ...d, markStyle: option.value }))}
+                />
+                <span className={styles.engineOptionText}>
+                  <span className={styles.engineOptionTitle}>{option.label}</span>
+                  <span className={styles.engineOptionHint}>{option.hint}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <div className={styles.markColorRow}>
+            <span className={styles.proxyModeLabel}>标记颜色</span>
+            <div className={styles.markColorSwatches}>
+              {MARK_COLORS.map((color) => (
+                <button
+                  key={color.value || "auto"}
+                  type="button"
+                  className={
+                    styles.markColorSwatch +
+                    (normalizeMarkColor(draft.markColor) === color.value ? " " + styles.markColorSwatchActive : "")
+                  }
+                  aria-pressed={normalizeMarkColor(draft.markColor) === color.value}
+                  title={color.label}
+                  onClick={() => setDraft((d) => ({ ...d, markColor: color.value }))}
+                >
+                  <span
+                    className={styles.markColorDot}
+                    style={{ background: color.value || "var(--lp-accent, #8b7cf8)" }}
+                    aria-hidden="true"
+                  />
+                </button>
+              ))}
+              <label className={styles.markColorCustom} title="自定义颜色">
+                <input
+                  type="color"
+                  value={normalizeMarkColor(draft.markColor) || DEFAULT_MARK_COLOR}
+                  onChange={(e) => setDraft((d) => ({ ...d, markColor: e.target.value }))}
+                />
+                <span>自定义</span>
+              </label>
+            </div>
+          </div>
+          <p className={styles.markPreview}>
+            预览：
+            <span className={styles.markPreviewText} style={markPreviewStyle}>
+              选中的原文会这样显示
+            </span>
+          </p>
         </section>
 
         <section className={styles.proxySection}>

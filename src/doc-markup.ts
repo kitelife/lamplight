@@ -3,14 +3,16 @@
  *
  * Translation sends this markup instead of plain text so the model can keep
  * paragraphs, headings, emphasis, lists, quotes, code and links, and the
- * result card renders it back with the same reading styles. PDFs have no
- * semantic markup in their text layer, so they keep using plain text.
+ * result card renders it back with the same reading styles. A PDF's text
+ * layer has no semantic markup, so its paragraphs are rebuilt from the
+ * geometry of the selected lines.
  *
  * The converter is deliberately small: it knows the block and inline tags a
  * reader meets in articles, Markdown, EPUB and rendered formulas, and falls
  * back to unwrapped text for anything else. It never mutates the live DOM.
  */
 import { DOC_TEXT_LIMIT } from "@/doc-text";
+import { pdfSelectionParagraphs } from "@/paragraph";
 
 /** How much Markdown a selection may send. */
 const SELECTION_LIMIT = 20000;
@@ -603,15 +605,22 @@ function elementInCommon(range: Range): Element | null {
 /**
  * selectionMarkup renders a selection as Markdown. It returns "" when the
  * selection carries no structure of its own, so the caller can send plain
- * text instead of escaped prose. A PDF text layer has no semantic blocks
- * and always takes that plain-text path.
+ * text instead of escaped prose. A PDF selection keeps that plain-text path
+ * unless it covers more than one paragraph.
  */
 export function selectionMarkup(range: Range): string {
   try {
     const doc = range.startContainer.ownerDocument;
     if (!doc) return "";
     const startEl = elementOf(range.startContainer);
-    if (!startEl || startEl.closest("[data-lp-pdf-page]")) return "";
+    if (!startEl) return "";
+    if (startEl.closest("[data-lp-pdf-page]")) {
+      // The unmarked case is one paragraph, which plain text already sends
+      // correctly; blank lines only matter when more than one is selected.
+      const paragraphs = pdfSelectionParagraphs(range).map(escapeText).filter(Boolean);
+      if (paragraphs.length < 2) return "";
+      return capMarkup(normalizeMarkup(paragraphs.join("\n\n")), SELECTION_LIMIT);
+    }
 
     // A selection inside code keeps its exact whitespace and language.
     const pre = startEl.closest("pre");

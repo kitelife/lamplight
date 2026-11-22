@@ -5,15 +5,29 @@ import { dropEmptyBlocks, stripStrayBreaks } from "@/html-clean";
 /** Styles injected into sanitized documents so shared marks render there. */
 const DOC_MARK_CSS = `
   mark.lp-mark {
-    background: color-mix(in srgb, var(--lp-accent, #8b7cf8) 24%, transparent);
+    background: color-mix(in srgb, var(--lp-mark-color, var(--lp-accent, #8b7cf8)) 24%, transparent);
     color: inherit;
     border-radius: 2px;
     padding: 0 1px;
     cursor: pointer;
-    transition: background .15s ease;
+    transition: background .15s ease, text-decoration-color .15s ease;
   }
   mark.lp-mark.lp-active {
-    background: color-mix(in srgb, var(--lp-accent, #8b7cf8) 48%, transparent);
+    background: color-mix(in srgb, var(--lp-mark-color, var(--lp-accent, #8b7cf8)) 48%, transparent);
+  }
+  :root[data-mark-style="underline"] mark.lp-mark {
+    background: none;
+    border-radius: 0;
+    padding: 0;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--lp-mark-color, var(--lp-accent, #8b7cf8)) 72%, transparent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: .18em;
+  }
+  :root[data-mark-style="underline"] mark.lp-mark.lp-active {
+    background: none;
+    text-decoration-color: var(--lp-mark-color, var(--lp-accent, #8b7cf8));
+    text-decoration-thickness: 3px;
   }
 `;
 

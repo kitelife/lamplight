@@ -98,3 +98,44 @@ func TestNormalizeCodeTheme(t *testing.T) {
 		t.Fatalf("default theme = %q, want %q", got, CodeThemeSoft)
 	}
 }
+
+func TestNormalizeMarkStyle(t *testing.T) {
+	for in, want := range map[string]string{
+		"":            MarkStyleBlock,
+		" block ":     MarkStyleBlock,
+		"underline":   MarkStyleUnderline,
+		" UnderLine ": MarkStyleBlock,
+		"highlight":   MarkStyleBlock,
+		"<script>":    MarkStyleBlock,
+	} {
+		if got := normalizeMarkStyle(in); got != want {
+			t.Fatalf("normalizeMarkStyle(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := defaultConfig().MarkStyle; got != MarkStyleBlock {
+		t.Fatalf("default mark style = %q, want %q", got, MarkStyleBlock)
+	}
+}
+
+func TestNormalizeMarkColor(t *testing.T) {
+	for in, want := range map[string]string{
+		"":         "",
+		"  ":       "",
+		"#8b7cf8":  "#8b7cf8",
+		" #ABC ":   "#abc",
+		"#FFCC00":  "#ffcc00",
+		"8b7cf8":   "",
+		"#12345":   "",
+		"#1234567": "",
+		"red":      "",
+		"#gggggg":  "",
+		"<script>": "",
+	} {
+		if got := normalizeMarkColor(in); got != want {
+			t.Fatalf("normalizeMarkColor(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := defaultConfig().MarkColor; got != "" {
+		t.Fatalf("default mark color = %q, want empty", got)
+	}
+}

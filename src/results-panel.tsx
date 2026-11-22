@@ -3,6 +3,7 @@ import { clampResultFontSize, fontFamilyCss } from "@/result-font";
 import { Button } from "@/registry/components/button/button";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
 import { Textarea } from "@/registry/components/textarea/textarea";
+import { flattenForeignObjects, katexMath, normalizeMermaidMath } from "@/mermaid-math";
 import { repairMermaid } from "@/mermaid-source";
 import { renderRich } from "@/rich-text";
 import { highlightCodeBlocks } from "@/prism";
@@ -380,11 +381,12 @@ function RichAnswer({ id, content, onNavigate }: { id: string; content: string; 
           if (cancelled || !node.isConnected) return;
           const src = node.textContent ?? "";
           if (!src.trim()) return;
+          const mermaid = normalizeMermaidMath(src);
           try {
-            node.innerHTML = render(src).svg;
+            node.innerHTML = flattenForeignObjects(render(mermaid, { math: katexMath }).svg);
           } catch {
             try {
-              node.innerHTML = render(repairMermaid(src)).svg;
+              node.innerHTML = flattenForeignObjects(render(repairMermaid(mermaid), { math: katexMath }).svg);
             } catch {
               /* the source stays visible while it does not parse */
             }

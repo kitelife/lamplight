@@ -56,6 +56,16 @@ export interface Config {
    * are the Inkstone flavors.
    */
   theme: string;
+  /**
+   * MarkStyle is how the source text of a result is marked: "block" paints
+   * a colour behind it, "underline" draws a line under it.
+   */
+  markStyle: string;
+  /**
+   * MarkColor is the color of that mark as "#rrggbb"; "" follows the
+   * appearance's accent color.
+   */
+  markColor: string;
 }
 
 /** FetchedDoc is a document fetched from the web. */

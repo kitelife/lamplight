@@ -19,7 +19,9 @@ const IGNORED_TAGS = new Set([
   "MATH",
 ]);
 
-const IGNORED_CLASSES = new Set(["katex", "katex-display", "katex-html", "katex-mathml"]);
+// A diagram draws its own label formulas; running the page's math pass over
+// its generated SVG text nodes would break them.
+const IGNORED_CLASSES = new Set(["katex", "katex-display", "katex-html", "katex-mathml", "lpMermaid"]);
 
 type Piece = { text: string } | { tex: string; display: boolean };
 

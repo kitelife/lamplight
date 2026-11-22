@@ -40,6 +40,7 @@ import { DEFAULT_RESULT_FONT_SIZE } from "@/result-font";
 import { DEFAULT_DOC_WIDTH, clampDocWidth } from "@/doc-width";
 import { DEFAULT_DOC_FONT_SIZE, clampDocFontSize } from "@/doc-font";
 import { applyTheme, normalizeTheme, type Appearance, type ThemeId } from "@/theme";
+import { applyMarkStyle } from "@/mark-style";
 import { clampZoom } from "@/zoom";
 import type { ResultItem, ResultTurn, Tab } from "@/types";
 import styles from "./app.module.css";
@@ -263,6 +264,12 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.codeTheme = config?.codeTheme || "soft";
   }, [config?.codeTheme]);
+
+  // Marks (in PDF tabs and the app's own document) follow the chosen style
+  // and color; HTML tabs stamp the same choice on their frame document.
+  useEffect(() => {
+    applyMarkStyle(document.documentElement, config?.markStyle, config?.markColor);
+  }, [config?.markStyle, config?.markColor]);
 
   const patchTab = useCallback((id: number, patch: Partial<Tab>) => {
     setTabs((ts) => ts.map((t) => (t.id === id ? { ...t, ...patch } : t)));
@@ -1228,6 +1235,8 @@ export default function App() {
               theme={normalizeTheme(config?.theme)}
               appearance={appearance}
               codeTheme={config?.codeTheme || "soft"}
+              markStyle={config?.markStyle ?? "block"}
+              markColor={config?.markColor ?? ""}
               removedResult={removedResult}
               clearedResults={clearedResults}
               onPatch={patchTab}
@@ -1549,6 +1558,9 @@ interface TabContentProps {
   theme: ThemeId;
   appearance: Appearance;
   codeTheme: string;
+  /** How the source text of a result is marked, and in what color. */
+  markStyle: string;
+  markColor: string;
   removedResult: { id: number; ts: number } | null;
   clearedResults: { ts: number } | null;
   onPatch: (tabId: number, patch: Partial<Tab>) => void;
@@ -1607,6 +1619,8 @@ function TabContent(props: TabContentProps) {
                   docWidth={props.docWidth}
                   theme={props.theme}
                   appearance={props.appearance}
+                  markStyle={props.markStyle}
+                  markColor={props.markColor}
                   activeResult={props.activeResult}
                   scrollTo={props.scrollTo}
                   onFocusResult={(id) => props.onFocusResult(tab.id, id)}

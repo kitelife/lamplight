@@ -273,7 +273,7 @@ func TestAskPromptsGuideDiagrams(t *testing.T) {
 		t.Fatalf("requests = %d, want 2", len(systems))
 	}
 	for _, system := range systems {
-		for _, want := range []string{"ASCII art", "```mermaid", "```svg"} {
+		for _, want := range []string{"ASCII art", "```mermaid", "```svg", "LaTeX", "$$"} {
 			if !strings.Contains(system, want) {
 				t.Errorf("system prompt lacks %q: %s", want, system)
 			}

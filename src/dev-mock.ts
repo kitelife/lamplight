@@ -200,6 +200,8 @@ export function mockConfig(): Config {
     docWidth: DEFAULT_DOC_WIDTH,
     codeTheme: "soft",
     theme: "auto",
+    markStyle: "block",
+    markColor: "",
   };
 }
 

@@ -21,6 +21,7 @@ import { clampZoom, wheelZoom } from "@/zoom";
 import { fontFamilyCss } from "@/result-font";
 import { clampDocWidth } from "@/doc-width";
 import { clampDocFontSize } from "@/doc-font";
+import { applyMarkStyle } from "@/mark-style";
 import type { Appearance, ThemeId } from "@/theme";
 import styles from "./app.module.css";
 
@@ -65,6 +66,9 @@ interface Props {
   /** The reader's theme choice and the appearance it resolves to. */
   theme: ThemeId;
   appearance: Appearance;
+  /** How the source text of a result is marked, and in what color. */
+  markStyle: string;
+  markColor: string;
   /** The result to highlight in the document, on hover or activation. */
   activeResult: number | null;
   /** Scroll this result's mark into view when the signal changes. */
@@ -132,6 +136,8 @@ export function HtmlView({
   docWidth,
   theme,
   appearance,
+  markStyle,
+  markColor,
 }: Props) {
   const paneRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -327,6 +333,17 @@ export function HtmlView({
     if (zoom === 1) doc.documentElement.style.removeProperty("zoom");
     else doc.documentElement.style.setProperty("zoom", String(zoom));
   }, [zoom, docReady, frameLoaded, tab.html, frameMode]);
+
+  // The marks of a result follow the reader's chosen style and color in
+  // every document, whatever its theme. The page was rendered without those
+  // choices, so they are stamped on its root after load and kept in sync.
+  useEffect(() => {
+    if (docReady !== true) return;
+    const doc = iframeRef.current?.contentDocument;
+    const root = doc?.documentElement;
+    if (!root) return;
+    applyMarkStyle(root, markStyle, markColor);
+  }, [docReady, frameLoaded, tab.html, tab.format, frameMode, markStyle, markColor]);
 
   // A Markdown or EPUB document's body wears the font and size configured
   // for it. The page was rendered and cached without these choices, so they

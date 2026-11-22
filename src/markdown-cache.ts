@@ -11,7 +11,7 @@ import { Docs } from "@/mygo";
 
 /** Bump when the rendering pipeline changes: pages cached by an older
  *  version are drawn again. */
-const RENDER_VERSION = "6";
+const RENDER_VERSION = "9";
 
 const inApp = isMyGo();
 

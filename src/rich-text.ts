@@ -19,6 +19,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import { marked } from "marked";
 import { cleanStraySpacing } from "@/html-clean";
+import { emphasisTokenizer } from "@/markdown-emphasis";
 import { mathExtensions } from "@/markdown-math";
 import { renderSvgSource, svgImg } from "@/svg-embed";
 
@@ -132,6 +133,7 @@ interface Token {
 
 marked.use({
   extensions: [...mathExtension, svgExtension, mermaidExtension],
+  tokenizer: emphasisTokenizer,
   renderer: {
     code({ text, lang }: { text: string; lang?: string }) {
       // A latex fence, or an indented formula, is math the model meant to
