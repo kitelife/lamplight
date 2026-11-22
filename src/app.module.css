@@ -618,11 +618,15 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .resultsHeaderButtons {
   display: flex;
   gap: 2px;
+  flex: none;
 }
 
 .streamingDot {
@@ -792,16 +796,32 @@
   padding: 4px 8px;
 }
 
+/* Marks the question of a follow-up turn inside the card. */
+.turnTag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-subtle);
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.7;
+}
+
 .cardBody {
   font-family: var(--lp-result-font, inherit);
   font-size: var(--lp-result-font-size, 13px);
   line-height: 1.7;
 }
 
-/* A follow-up exchange inside the card it belongs to. */
+/* A follow-up exchange inside the card it belongs to: a left rule binds the
+   question and its answer into one thread apart from the original exchange.
+   The stronger border token keeps the rule visible on the cream flavors. */
 .turn {
-  border-top: 1px solid var(--border-subtle);
-  padding-top: 8px;
+  margin-top: 4px;
+  border-left: 3px solid var(--border-strong);
+  padding: 2px 0 2px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2070,5 +2090,34 @@
 
 .modalFooterRight {
   display: flex;
+  gap: 6px;
+}
+
+/* A small confirm dialog over the results pane, for actions that cannot be undone. */
+
+.confirmModal {
+  width: min(360px, 100%);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-floating);
+  padding: 18px 20px;
+}
+
+.confirmTitle {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.confirmText {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.confirmActions {
+  display: flex;
+  justify-content: flex-end;
   gap: 6px;
 }

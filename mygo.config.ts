@@ -4,7 +4,7 @@ export default defineConfig({
   name: "青灯伴读",
   slug: "lamplight",
   identifier: "ai.maxwell.lamplight",
-  version: "1.0.2",
+  version: "1.0.3",
   // `mygo dev` runs devCommand and loads devUrl; `mygo build` runs
   // buildCommand and embeds frontendDist into the app.
   devUrl: "http://localhost:5173",

@@ -57,6 +57,20 @@ export function ResultsPanel({
 }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  // A new ts asks every mounted card to open or fold, reusing the one signal
+  // path rather than lifting each card's state into this panel.
+  const [bulk, setBulk] = useState<{ expanded: boolean; ts: number } | null>(null);
+  // 清空 wipes every result of the tab, so it asks once through a dialog.
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    if (!confirmClear) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmClear(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmClear]);
 
   // Follow the newest content while the user is at the bottom.
   useEffect(() => {
@@ -118,9 +132,17 @@ export function ResultsPanel({
         </span>
         <div className={styles.resultsHeaderButtons}>
           {results.length > 0 && (
-            <Button size="sm" variant="ghost" onClick={onClear}>
-              清空
-            </Button>
+            <>
+              <Button size="sm" variant="ghost" onClick={() => setBulk({ expanded: true, ts: Date.now() })}>
+                展开
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setBulk({ expanded: false, ts: Date.now() })}>
+                折叠
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirmClear(true)}>
+                清空
+              </Button>
+            </>
           )}
           <Button size="sm" variant="ghost" onClick={onCollapse}>
             收起
@@ -142,6 +164,7 @@ export function ResultsPanel({
             result={r}
             index={i + 1}
             defaultExpanded={expandByDefault}
+            bulk={bulk}
             focus={focus}
             onRemove={onRemove}
             onHover={onHover}
@@ -152,6 +175,39 @@ export function ResultsPanel({
           />
         ))}
       </div>
+      {confirmClear && (
+        <div className={styles.modalBackdrop} onMouseDown={() => setConfirmClear(false)}>
+          <div
+            className={styles.confirmModal}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="lp-clear-results-title"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <h2 id="lp-clear-results-title" className={styles.confirmTitle}>
+              清空阅读助手？
+            </h2>
+            <p className={styles.confirmText}>
+              将删除当前文档的全部 {results.length} 条结果，此操作无法撤销。
+            </p>
+            <div className={styles.confirmActions}>
+              <Button size="sm" variant="ghost" autoFocus onClick={() => setConfirmClear(false)}>
+                取消
+              </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                onClick={() => {
+                  setConfirmClear(false);
+                  onClear();
+                }}
+              >
+                清空
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -162,6 +218,7 @@ function ResultCard({
   result,
   index,
   defaultExpanded,
+  bulk,
   focus,
   onRemove,
   onHover,
@@ -174,6 +231,8 @@ function ResultCard({
   index: number;
   /** Whether the body starts open when the card first mounts. */
   defaultExpanded: boolean;
+  /** A panel-wide request to open or fold every card, keyed by ts. */
+  bulk: { expanded: boolean; ts: number } | null;
   /** A click in the document, or a submitted action, asks for this card. */
   focus: { id: number; ts: number } | null;
   onRemove: (id: number) => void;
@@ -194,6 +253,14 @@ function ResultCard({
     prevDefault.current = defaultExpanded;
     setCollapsed(!defaultExpanded);
   }, [defaultExpanded]);
+  // 展开 / 折叠 apply to cards already on screen; a ts that is already current
+  // at mount is ignored, so a later answer still arrives open as configured.
+  const bulkTs = useRef(bulk?.ts ?? 0);
+  useEffect(() => {
+    if (!bulk || bulk.ts === bulkTs.current) return;
+    bulkTs.current = bulk.ts;
+    setCollapsed(!bulk.expanded);
+  }, [bulk]);
   // The follow-up field stays out of the way until the reader asks for it.
   const [followupOpen, setFollowupOpen] = useState(false);
   const [draft, setDraft] = useState(result.content);
@@ -313,7 +380,10 @@ function ResultCard({
           </div>
           {result.turns?.map((turn, i) => (
             <div className={styles.turn} key={i}>
-              <p className={styles.cardPrompt}>？{turn.prompt}</p>
+              <p className={styles.cardPrompt}>
+                <span className={styles.turnTag}>追问</span>
+                {turn.prompt}
+              </p>
               <div className={styles.cardBody}>
                 {turn.status === "streaming" && !turn.content ? (
                   <Skeleton label="正在生成" lines={2} />

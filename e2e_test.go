@@ -1351,6 +1351,13 @@ func TestE2EAsk(t *testing.T) {
 		if (!c.querySelector('[data-lp-rich] .katex')) return false;
 		// No formula is left as its delimited source.
 		if (c.querySelector('[data-lp-rich]').innerText.indexOf('$$') >= 0) return false;
+		// A $$…$$ written inside a sentence stays inline: display mode is
+		// a block of its own and would split the sentence into lines.
+		const sentence = [...c.querySelectorAll('[data-lp-rich] p')]
+			.find(el => el.innerText.indexOf('勾股定理') >= 0);
+		if (!sentence || sentence.querySelector('.katex-display')) return false;
+		// A display formula on its own still is one display block.
+		if (c.querySelectorAll('[data-lp-rich] .katex-display').length !== 1) return false;
 		// The diagram draws despite the brace in its edge label.
 		if (!c.querySelector('[data-lp-mermaid] svg')) return false;
 		// The SVG fence renders as a diagram, not its source.
