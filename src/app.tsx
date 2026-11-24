@@ -83,7 +83,7 @@ const docsReadPDF = (path: string): Promise<string> =>
 const docsReadEPUB = (path: string): Promise<FetchedDocResult> =>
   inApp ? Docs.readEPUB(path) : mockReadEPUB(path);
 
-/** Links in a document leave the reader and open in the system browser. */
+/** Links leave the reader and open in the system's default application. */
 const openExternal = (url: string): void => {
   if (!inApp) {
     window.open(url, "_blank", "noopener,noreferrer");
@@ -178,6 +178,7 @@ function makeTab(): Tab {
     html: "",
     htmlBase: "",
     results: [],
+    reader: false,
     split: true,
     splitWidth: 440,
     zoom: 1,
@@ -308,7 +309,7 @@ export default function App() {
   const loadLocalHtml = useCallback(
     async (tabId: number, path: string, keepLock = false) => {
       if (!keepLock) unlockTitle(tabId);
-      patchTab(tabId, { kind: "html", format: undefined, loading: true, loadError: "" });
+      patchTab(tabId, { kind: "html", format: undefined, reader: false, loading: true, loadError: "" });
       patchTitle(tabId, baseName(path));
       try {
         const doc = await docsReadHTML(path);
@@ -361,6 +362,7 @@ export default function App() {
       patchTab(tabId, {
         kind: "html",
         format: "markdown",
+        reader: false,
         loading: true,
         loadError: "",
       });
@@ -385,6 +387,7 @@ export default function App() {
         kind: "html",
         format: "markdown",
         url: GUIDE_URL,
+        reader: false,
         loading: true,
         loadError: "",
         html: "",
@@ -427,6 +430,7 @@ export default function App() {
       patchTab(tabId, {
         kind: "html",
         format: "epub",
+        reader: false,
         loading: true,
         loadError: "",
         html: "",
@@ -458,7 +462,7 @@ export default function App() {
   const loadPdf = useCallback(
     async (tabId: number, path: string, keepLock = false) => {
       if (!keepLock) unlockTitle(tabId);
-      patchTab(tabId, { kind: "pdf", loading: true, loadError: "" });
+      patchTab(tabId, { kind: "pdf", reader: false, loading: true, loadError: "" });
       patchTitle(tabId, baseName(path));
       try {
         const data = await docsReadPDF(path);
@@ -518,6 +522,7 @@ export default function App() {
       patchTab(tabId, {
         kind: "html",
         format: undefined,
+        reader: false,
         url,
         loading: true,
         loadError: "",
@@ -1120,6 +1125,31 @@ export default function App() {
     });
   }, [loadUrl]);
 
+  // Only a plain HTML document has a page body for reader mode to lay out.
+  // Markdown and EPUB already carry the reader's own typography.
+  const readerReady =
+    activeTab.kind === "html" &&
+    !activeTab.format &&
+    !activeTab.loading &&
+    !activeTab.loadError &&
+    activeTab.html !== "";
+
+  useEffect(() => {
+    if (!nativeBar) return;
+    void Shell.setReaderState(readerReady, readerReady && activeTab.reader).catch((err) =>
+      console.error("shell reader:", err),
+    );
+  }, [readerReady, activeTab.id, activeTab.reader]);
+
+  useEffect(() => {
+    if (!nativeBar) return;
+    return events.shellReader.on(() => {
+      const tab = tabsRef.current.find((t) => t.id === activeIdRef.current);
+      if (!tab || tab.kind !== "html" || tab.format || tab.loading || tab.loadError || !tab.html) return;
+      patchTab(tab.id, { reader: !tab.reader });
+    });
+  }, [patchTab]);
+
   useEffect(() => {
     if (!nativeBar) return;
     const offs = [
@@ -1240,7 +1270,6 @@ export default function App() {
               removedResult={removedResult}
               clearedResults={clearedResults}
               onPatch={patchTab}
-              onLoadUrl={loadUrl}
               onOpenFile={openDocument}
               recent={recent}
               openKeys={openKeys}
@@ -1564,7 +1593,6 @@ interface TabContentProps {
   removedResult: { id: number; ts: number } | null;
   clearedResults: { ts: number } | null;
   onPatch: (tabId: number, patch: Partial<Tab>) => void;
-  onLoadUrl: (tabId: number, url: string) => void;
   onOpenFile: (tabId: number) => void;
   recent: RecentDoc[];
   openKeys: Set<string>;
@@ -1607,6 +1635,7 @@ function TabContent(props: TabContentProps) {
               {tab.kind === "html" ? (
                 <HtmlView
                   tab={tab}
+                  readerMode={tab.reader}
                   onOpenExternal={openExternal}
                   onAction={action}
                   onDocumentAction={docAction}
@@ -1675,7 +1704,7 @@ function TabContent(props: TabContentProps) {
                     onCollapse={() => props.onPatch(tab.id, { split: false })}
                     onHover={props.onHoverResult}
                     onActivate={props.onActivateResult}
-                    onNavigate={(url) => props.onLoadUrl(tab.id, url)}
+                    onOpenLink={openExternal}
                     onFollowup={(resultId, prompt) => props.onFollowup(tab.id, resultId, prompt)}
                   />
                 </div>

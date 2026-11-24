@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -28,11 +29,15 @@ var (
 	// take a drop before the page sees it, so the window reports the paths
 	// and the page opens them by their kind.
 	ShellFiles = mygo.NewEvent[[]string]("shell:files")
+	// ShellReader toggles reader mode on the active HTML tab.
+	ShellReader = mygo.NewEvent[bool]("shell:reader")
 )
 
 var (
 	shellAddressMu   sync.Mutex
 	shellAddressFunc func(string)
+	shellReaderMu    sync.Mutex
+	shellReaderFunc  func(available, active bool)
 )
 
 // SetShellAddressHandler sets what the native title bar does with an address
@@ -44,8 +49,17 @@ func SetShellAddressHandler(fn func(string)) {
 	shellAddressMu.Unlock()
 }
 
-// Shell carries the active tab's address between the page and the native
-// title bar.
+// SetShellReaderHandler sets what the native title bar does with the reader
+// mode the page reports: whether the active tab can enter it, and whether it
+// is on. It is called by the app's main package.
+func SetShellReaderHandler(fn func(available, active bool)) {
+	shellReaderMu.Lock()
+	shellReaderFunc = fn
+	shellReaderMu.Unlock()
+}
+
+// Shell carries the active tab's address and reader state between the page
+// and the native title bar.
 type Shell struct {
 	mu      sync.Mutex
 	address string
@@ -78,11 +92,70 @@ func (s *Shell) Address() string {
 	return s.address
 }
 
-// OpenExternal opens a link from a document in the user's default browser.
+// SetReaderState is called by the page when its active tab enters, leaves or
+// becomes able to enter reader mode.
+func (s *Shell) SetReaderState(available, active bool) {
+	mygo.RunOnMain(func() {
+		shellReaderMu.Lock()
+		changed := shellReaderFunc
+		shellReaderMu.Unlock()
+		if changed != nil {
+			changed(available, active)
+		}
+	})
+}
+
+// OpenExternal opens a link with the system's default application: a web
+// page in the browser, a mailto: address in the mail client.
 func (s *Shell) OpenExternal(link string) error {
 	u, err := url.Parse(strings.TrimSpace(link))
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil {
+		return errors.New("不支持的链接")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if u.Host == "" {
+			return errors.New("不支持的链接")
+		}
+	case "mailto":
+		if u.Opaque == "" {
+			return errors.New("不支持的链接")
+		}
+	default:
 		return errors.New("不支持的链接")
 	}
 	return mygo.Shell.OpenExternal(u.String())
+}
+
+// OpenDocument opens an open document's address with the system's default
+// application: a web page in the browser, a local file with the program
+// that handles its kind, as a PDF in its reader. The app's own addresses,
+// such as the usage guide's, have nothing outside the app to open them.
+func (s *Shell) OpenDocument(address string) error {
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return errors.New("没有打开的文档")
+	}
+	if strings.HasPrefix(address, "http://") || strings.HasPrefix(address, "https://") {
+		return s.OpenExternal(address)
+	}
+	if strings.HasPrefix(address, "file://") {
+		u, err := url.Parse(address)
+		if err != nil {
+			return errors.New("不支持的地址")
+		}
+		path, err := url.PathUnescape(u.Path)
+		if err != nil || path == "" {
+			return errors.New("不支持的地址")
+		}
+		return mygo.Shell.OpenPath(filepath.FromSlash(path))
+	}
+	// A Windows drive path has a scheme-like prefix but names a file.
+	if len(address) >= 2 && address[1] == ':' {
+		return mygo.Shell.OpenPath(address)
+	}
+	if u, err := url.Parse(address); err == nil && u.Scheme != "" {
+		return errors.New("不支持的地址")
+	}
+	return mygo.Shell.OpenPath(address)
 }

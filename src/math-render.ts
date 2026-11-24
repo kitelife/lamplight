@@ -262,6 +262,8 @@ function absoluteUrls(css: string): string {
 /** mathStyle returns the KaTeX stylesheet for an injected page. */
 export function mathStyle(doc: Document): HTMLStyleElement {
   const style = doc.createElement("style");
+  // Reader mode takes the page's own sheets out; KaTeX's stays.
+  style.id = "lp-math-style";
   style.textContent = absoluteUrls(katexCss);
   return style;
 }

@@ -176,6 +176,9 @@ export function sanitizeHtml(html: string, baseUrl: string, opts: SanitizeOption
   doc.head.prepend(relay);
 
   const style = doc.createElement("style");
+  // Reader mode takes the page's own sheets out; the ones the reader
+  // injected keep their look, so they carry an lp- id.
+  style.id = "lp-mark-style";
   style.textContent = DOC_MARK_CSS;
   doc.head.appendChild(style);
 

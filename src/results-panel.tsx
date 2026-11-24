@@ -29,8 +29,8 @@ interface Props {
   onHover: (id: number | null) => void;
   /** Highlight and scroll the source in the document. */
   onActivate: (id: number) => void;
-  /** Open a link of an answer in the reader. */
-  onNavigate?: (url: string) => void;
+  /** Open a link of an answer with the system's default application. */
+  onOpenLink?: (url: string) => void;
   /** Continue a translation or ask card with a follow-up question. */
   onFollowup?: (resultId: number, prompt: string) => void;
   /** Replace the body of a note. */
@@ -51,7 +51,7 @@ export function ResultsPanel({
   onCollapse,
   onHover,
   onActivate,
-  onNavigate,
+  onOpenLink,
   onFollowup,
   onUpdateNote,
 }: Props) {
@@ -169,7 +169,7 @@ export function ResultsPanel({
             onRemove={onRemove}
             onHover={onHover}
             onActivate={onActivate}
-            onNavigate={onNavigate}
+            onOpenLink={onOpenLink}
             onUpdateNote={onUpdateNote}
             onFollowup={r.kind !== "note" && onFollowup && !busy(r) ? (p) => onFollowup(r.id, p) : undefined}
           />
@@ -223,7 +223,7 @@ function ResultCard({
   onRemove,
   onHover,
   onActivate,
-  onNavigate,
+  onOpenLink,
   onFollowup,
   onUpdateNote,
 }: {
@@ -238,7 +238,7 @@ function ResultCard({
   onRemove: (id: number) => void;
   onHover: (id: number | null) => void;
   onActivate: (id: number) => void;
-  onNavigate?: (url: string) => void;
+  onOpenLink?: (url: string) => void;
   /** Set on the last card of a session that may be continued. */
   onFollowup?: (prompt: string) => void;
   onUpdateNote?: (id: number, content: string) => void;
@@ -371,7 +371,7 @@ function ResultCard({
             ) : result.kind !== "note" ? (
               // A translation keeps the source's Markdown structure, so it
               // renders with the same rich styles as an answer.
-              <RichAnswer id={`card-${result.id}`} content={result.content} onNavigate={onNavigate} />
+              <RichAnswer id={`card-${result.id}`} content={result.content} onOpenLink={onOpenLink} />
             ) : (
               <p className={styles.cardContent}>{result.content}</p>
             )}
@@ -388,7 +388,7 @@ function ResultCard({
                 {turn.status === "streaming" && !turn.content ? (
                   <Skeleton label="正在生成" lines={2} />
                 ) : (
-                  <RichAnswer id={`turn-${result.id}-${i}`} content={turn.content} onNavigate={onNavigate} />
+                  <RichAnswer id={`turn-${result.id}-${i}`} content={turn.content} onOpenLink={onOpenLink} />
                 )}
                 {turn.status === "streaming" && turn.content && <span className={styles.caret} />}
                 {turn.status === "error" && <p className={styles.cardError}>{turn.error ?? "生成失败"}</p>}
@@ -416,7 +416,7 @@ function ResultCard({
 }
 
 /** One rich answer block: an ask answer or a follow-up turn. */
-function RichAnswer({ id, content, onNavigate }: { id: string; content: string; onNavigate?: (url: string) => void }) {
+function RichAnswer({ id, content, onOpenLink }: { id: string; content: string; onOpenLink?: (url: string) => void }) {
   // Markdown becomes HTML and is sanitized; the conversion reruns per delta
   // of the stream, which cards this small take in stride.
   const rich = useMemo(() => (content ? renderRich(content) : ""), [content]);
@@ -476,14 +476,14 @@ function RichAnswer({ id, content, onNavigate }: { id: string; content: string; 
       ref={bodyRef}
       data-lp-rich=""
       className={styles.cardRich}
-      // A link of an answer opens in the reader, not a raw window.
+      // A link of an answer leaves the reader for the system's browser.
       onClick={(e) => {
         const a = (e.target as Element | null)?.closest?.("a[href]");
         if (!a) return;
-        const href = a.getAttribute("href") ?? "";
-        if (!/^https?:/i.test(href)) return;
+        const href = (a.getAttribute("href") ?? "").trim();
+        if (!/^(?:https?:|mailto:)/i.test(href)) return;
         e.preventDefault();
-        onNavigate?.(href);
+        onOpenLink?.(href);
       }}
       dangerouslySetInnerHTML={{ __html: rich }}
     />

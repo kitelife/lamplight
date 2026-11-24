@@ -298,21 +298,40 @@ export const Fonts = {
 } as const;
 
 /**
- * Shell carries the active tab's address between the page and the native
- * title bar.
+ * Shell carries the active tab's address and reader state between the page
+ * and the native title bar.
  */
 export const Shell = {
   /** Address is the address of the page's active tab. */
   address(): Promise<string> {
     return call("Shell.Address");
   },
-  /** OpenExternal opens a link from a document in the user's default browser. */
+  /**
+   * OpenDocument opens an open document's address with the system's default
+   * application: a web page in the browser, a local file with the program
+   * that handles its kind, as a PDF in its reader. The app's own addresses,
+   * such as the usage guide's, have nothing outside the app to open them.
+   */
+  openDocument(address: string): Promise<void> {
+    return call("Shell.OpenDocument", address);
+  },
+  /**
+   * OpenExternal opens a link with the system's default application: a web
+   * page in the browser, a mailto: address in the mail client.
+   */
   openExternal(link: string): Promise<void> {
     return call("Shell.OpenExternal", link);
   },
   /** SetAddress is called by the page when its active tab's address changes. */
   setAddress(address: string): Promise<void> {
     return call("Shell.SetAddress", address);
+  },
+  /**
+   * SetReaderState is called by the page when its active tab enters, leaves or
+   * becomes able to enter reader mode.
+   */
+  setReaderState(available: boolean, active: boolean): Promise<void> {
+    return call("Shell.SetReaderState", available, active);
   },
 } as const;
 
@@ -339,4 +358,6 @@ export const events = {
    * and the page opens them by their kind.
    */
   shellFiles: event<string[]>("shell:files"),
+  /** ShellReader toggles reader mode on the active HTML tab. */
+  shellReader: event<boolean>("shell:reader"),
 } as const;

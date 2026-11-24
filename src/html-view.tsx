@@ -22,6 +22,7 @@ import { fontFamilyCss } from "@/result-font";
 import { clampDocWidth } from "@/doc-width";
 import { clampDocFontSize } from "@/doc-font";
 import { applyMarkStyle } from "@/mark-style";
+import { enterReaderMode, leaveReaderMode, type ReaderTheme } from "@/reader-mode";
 import type { Appearance, ThemeId } from "@/theme";
 import styles from "./app.module.css";
 
@@ -42,8 +43,37 @@ const CODE_TOKENS = [
   "inserted",
 ] as const;
 
+/** currentReaderTheme reads the reader's colors from the app surface and
+ *  its face and measure from the document settings, the way a Markdown
+ *  document does. Reader mode is the app's page, not the site's. */
+function currentReaderTheme(
+  appearance: Appearance,
+  docFont: string,
+  docFontFallback: string,
+  docFontSize: number,
+  docWidth: number,
+): ReaderTheme {
+  const css = getComputedStyle(document.documentElement);
+  const pick = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+  const dark = appearance === "dark";
+  return {
+    background: pick("--background", dark ? "#101216" : "#f6f7f9"),
+    foreground: pick("--foreground", dark ? "#e6e1d8" : "#24211c"),
+    muted: pick("--text-secondary", dark ? "#a39d93" : "#5f5a52"),
+    border: pick("--border", dark ? "#343240" : "#e2ddd3"),
+    accent: pick("--accent", "#8b7cf8"),
+    codeBackground: pick("--surface-raised", dark ? "#22212c" : "#f0eee9"),
+    fontFamily: fontFamilyCss(docFont, docFontFallback) ?? "",
+    fontSize: clampDocFontSize(docFontSize),
+    width: clampDocWidth(docWidth),
+    colorScheme: appearance,
+  };
+}
+
 interface Props {
   tab: Tab;
+  /** Whether the page is shown in reader mode. */
+  readerMode: boolean;
   /** Open a link clicked in the page in the external browser. */
   onOpenExternal: (url: string) => void;
   onAction: (kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) => void;
@@ -119,6 +149,7 @@ const frameHandlers = new Map<HTMLIFrameElement, (ev: FrameEvent) => void>();
 /** The left pane of an HTML tab: an iframe with the sanitized page. */
 export function HtmlView({
   tab,
+  readerMode,
   onOpenExternal,
   onAction,
   onDocumentAction,
@@ -151,6 +182,8 @@ export function HtmlView({
   const [bodyEmpty, setBodyEmpty] = useState(false);
   /** Bumped when the frame finishes loading, to try restoring marks again. */
   const [frameLoaded, setFrameLoaded] = useState(0);
+  /** Reader mode found nothing it could present as the page's body. */
+  const [readerFailed, setReaderFailed] = useState(false);
   const openExternalRef = useRef(onOpenExternal);
   openExternalRef.current = onOpenExternal;
   const focusRef = useRef(onFocusResult);
@@ -159,6 +192,8 @@ export function HtmlView({
   zoomRef.current = zoom;
   const onZoomRef = useRef(onZoom);
   onZoomRef.current = onZoom;
+  const activeResultRef = useRef(activeResult);
+  activeResultRef.current = activeResult;
   const gestureBase = useRef(1);
 
   const checkSelection = useCallback(() => {
@@ -333,6 +368,60 @@ export function HtmlView({
     if (zoom === 1) doc.documentElement.style.removeProperty("zoom");
     else doc.documentElement.style.setProperty("zoom", String(zoom));
   }, [zoom, docReady, frameLoaded, tab.html, frameMode]);
+
+  // Reader mode puts the page's main body in the reader's own typography;
+  // leaving it puts the page back as it came, marks and all. The body's
+  // marks are rebuilt from the results, since the page the reader sees is
+  // now a different subtree.
+  useEffect(() => {
+    if (docReady !== true) return;
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc) return;
+    setSel(null);
+    setMenu(null);
+    if (readerMode) {
+      // The frame may have been wired before its body finished parsing;
+      // once the load event says it is complete, take the page apart again
+      // so the body found is the whole one.
+      if (frameLoaded > 0) leaveReaderMode(doc);
+      const ok = enterReaderMode(
+        doc,
+        currentReaderTheme(appearance, docFont, docFontFallback, docFontSize, docWidth),
+      );
+      setReaderFailed(!ok);
+    } else {
+      leaveReaderMode(doc);
+      setReaderFailed(false);
+    }
+    unwrapAllMarks(doc);
+    for (const result of tab.results) {
+      if (result.scope !== "document") markTextInDoc(doc, result.sourceText, result.id);
+    }
+    setActiveMark(doc, activeResultRef.current);
+    // Typography changes are handled below without rebuilding the page.
+  }, [readerMode, docReady, tab.html, frameMode, frameLoaded]);
+
+  // Reader mode follows later changes to the theme, face and measure: the
+  // page stays as the reader extracted it, and only its look is rewritten.
+  useEffect(() => {
+    if (!readerMode || docReady !== true) return;
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc) return;
+    setReaderFailed(
+      !enterReaderMode(doc, currentReaderTheme(appearance, docFont, docFontFallback, docFontSize, docWidth)),
+    );
+  }, [
+    readerMode,
+    docReady,
+    tab.html,
+    frameMode,
+    theme,
+    appearance,
+    docFont,
+    docFontFallback,
+    docFontSize,
+    docWidth,
+  ]);
 
   // The marks of a result follow the reader's chosen style and color in
   // every document, whatever its theme. The page was rendered without those
@@ -614,6 +703,11 @@ export function HtmlView({
       {bodyEmpty && docReady && !tab.loading && !tab.loadError && (
         <p className={styles.paneBanner} role="status">
           页面没有可见正文：该站点可能依赖 JavaScript 渲染，抓取后仍为空。可复制链接到浏览器中打开。
+        </p>
+      )}
+      {readerMode && readerFailed && !tab.loading && !tab.loadError && (
+        <p className={styles.paneBanner} role="status">
+          未能识别页面正文，已保留原页面。可以关闭阅读模式继续阅读。
         </p>
       )}
       {menu && docReady === true && (

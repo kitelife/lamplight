@@ -36,6 +36,8 @@ var (
 	anthologyIcon = toolbarIcon(`<path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/>`)
 	historyIcon   = toolbarIcon(`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`)
 	settingsIcon  = toolbarIcon(`<path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>`)
+	openIcon      = toolbarIcon(`<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6"/>`)
+	readerIcon    = toolbarIcon(`<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>`)
 	// appLogo is the mark beside the title: the app icon's lamp and book
 	// without its dark tile, so it stays legible in the title bar rather
 	// than reading as a black square.
@@ -66,12 +68,33 @@ func iconButton(c *ui.Context, icon *ui.SVG, label string, tip string) ui.Elemen
 	return button
 }
 
+// fieldButtonSize is the room one of the address field's icon buttons takes:
+// the icon plus its padding.
+const fieldButtonSize = 26
+
+// fieldButtonsRoom is the room the address field leaves at its right for n
+// icon buttons, so its text never runs under them.
+func fieldButtonsRoom(t *ui.Theme, n int) float32 {
+	if n <= 0 {
+		return 0
+	}
+	return t.Space(0.75) + float32(n)*fieldButtonSize + float32(n-1)*t.Space(1) + t.Space(2)
+}
+
 // nativeShell draws the window's title bar and hosts the reader page. The
 // title bar is native UI: the traffic lights (or the window controls) sit
 // over it, and its field and buttons drive the page through events.
 type nativeShell struct {
 	web     *mygo.WebView
 	address string
+	// documentOpen is whether the active tab holds a document, as the page
+	// last reported: the address field then shows its address and takes no
+	// typing, and offers to open it with the system's own application.
+	documentOpen bool
+	// readerAvailable is whether the active tab is an HTML page reader mode
+	// can lay out; readerActive is whether it is in that mode.
+	readerAvailable bool
+	readerActive    bool
 	// revealed is whether the title bar shows in full screen, where it
 	// hides until the pointer reaches the top of the window.
 	revealed bool
@@ -221,24 +244,65 @@ func (s *nativeShell) titleBar(c *ui.Context, bar ui.TitleBar, t *ui.Theme, inLa
 				})
 				ui.Spacer(c)
 			})
-		address := ui.TextInput(c, &s.address).
-			Placeholder("输入网址或本地文件路径，回车打开").
-			Label("文档地址").
-			Grow(1)
-		if s.focusField {
-			address.Focus()
-			s.focusField = false
+		// The app's own pages, as the usage guide, have no file or site
+		// outside the app to open them with.
+		external := s.documentOpen && !strings.HasPrefix(s.address, "lamplight://")
+		buttons := 0
+		if s.readerAvailable {
+			buttons++
 		}
-		if address.Submitted() {
-			if url := strings.TrimSpace(s.address); url != "" {
-				_ = app.ShellNavigate.Broadcast(url)
-			}
-			// The bar summoned to type an address steps away once it
-			// has opened the page.
-			if s.keyboard {
-				s.hideKeyboardBar()
-			}
+		if external {
+			buttons++
 		}
+		field := ui.Row(c).Grow(1).AlignItems(ui.Center)
+		field.Children(func() {
+			address := ui.TextInput(c, &s.address).
+				Placeholder("输入网址或本地文件路径，回车打开").
+				Label("文档地址").
+				Grow(1).
+				ReadOnly(s.documentOpen)
+			if buttons > 0 {
+				// Room at the right for the buttons inside the field.
+				address.Padding(t.Space(1.5), fieldButtonsRoom(t, buttons), t.Space(1.5), t.Space(2.5))
+			}
+			if s.focusField {
+				address.Focus()
+				s.focusField = false
+			}
+			if address.Submitted() {
+				if url := strings.TrimSpace(s.address); url != "" {
+					_ = app.ShellNavigate.Broadcast(url)
+				}
+				// The bar summoned to type an address steps away once it
+				// has opened the page.
+				if s.keyboard {
+					s.hideKeyboardBar()
+				}
+			}
+			right := t.Space(0.75)
+			if external {
+				// The open button is the field's rightmost button.
+				open := iconButton(c, openIcon, "用默认应用打开", "用默认应用打开").
+					Absolute().Right(right).Top(0).Bottom(0)
+				if open.Clicked() {
+					if err := shellSvc.OpenDocument(s.address); err != nil {
+						log.Printf("lamplight: open document: %v", err)
+					}
+				}
+				right += fieldButtonSize + t.Space(1)
+			}
+			if s.readerAvailable {
+				// Reader mode stands to the left of the open button.
+				reader := iconButton(c, readerIcon, "阅读模式", "阅读模式")
+				if s.readerActive {
+					reader = reader.Background(t.SurfacePressed).TextColor(t.Accent)
+				}
+				reader = reader.AccessSelected(s.readerActive).Absolute().Right(right).Top(0).Bottom(0)
+				if reader.Clicked() {
+					_ = app.ShellReader.Broadcast(true)
+				}
+			}
+		})
 		ui.Row(c).Gap(4).Padding(0, 0, 0, toolbarGap).Children(func() {
 			if iconButton(c, anthologyIcon, "文选", "文选").Clicked() {
 				_ = app.ShellAnthology.Broadcast(true)
@@ -289,6 +353,9 @@ func showMainWindow() {
 		} else {
 			mainShell.web = web
 			mainShell.address = ""
+			mainShell.documentOpen = false
+			mainShell.readerAvailable = false
+			mainShell.readerActive = false
 		}
 		// A file dropped anywhere on the window opens in the reader. The
 		// native surface may take the drop before the page does, so its
@@ -412,6 +479,17 @@ func main() {
 	mygo.Bind(shellSvc)
 	app.SetShellAddressHandler(func(address string) {
 		mainShell.address = address
+		// The page reports an address only when its active tab changes: a
+		// start tab has none, a document tab has one. Typing into the
+		// field stays in the field, so this keeps reading the tab's state.
+		mainShell.documentOpen = strings.TrimSpace(address) != ""
+		if mainWindow != nil && !mainWindow.IsDestroyed() {
+			mainWindow.Invalidate()
+		}
+	})
+	app.SetShellReaderHandler(func(available, active bool) {
+		mainShell.readerAvailable = available
+		mainShell.readerActive = active
 		if mainWindow != nil && !mainWindow.IsDestroyed() {
 			mainWindow.Invalidate()
 		}

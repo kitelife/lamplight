@@ -66,6 +66,9 @@ export interface Tab {
   htmlBase: string;
   pdf?: PdfDoc;
   results: ResultItem[];
+  /** Whether an HTML page is shown in reader mode, with its main body in
+   *  the app's own typography. Markdown, EPUB and PDF tabs ignore it. */
+  reader: boolean;
   /** Whether the split view shows the results column. */
   split: boolean;
   /** Results column width in px. */
