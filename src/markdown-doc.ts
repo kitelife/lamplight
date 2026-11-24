@@ -292,6 +292,32 @@ function breakCalloutLines(root: HTMLElement): void {
   }
 }
 
+/** slugify gives a heading the id a GitHub-style anchor names: lowercase,
+ *  punctuation dropped, every space a hyphen. A table of contents written
+ *  for GitHub then reaches the same heading here. */
+function slugify(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}\s_-]/gu, "")
+    .replace(/\s/g, "-");
+}
+
+/** headingIds gives every heading an id, so the document's own table of
+ *  contents can scroll to it. A repeated heading takes the -1, -2 suffix
+ *  GitHub gives it. */
+function headingIds(root: HTMLElement): void {
+  const used = new Set<string>();
+  for (const heading of [...root.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")]) {
+    const base = heading.id || slugify(heading.textContent ?? "");
+    if (!base) continue;
+    let id = base;
+    for (let n = 1; used.has(id); n++) id = `${base}-${n}`;
+    used.add(id);
+    if (!heading.id) heading.id = id;
+  }
+}
+
 /** prepare turns marked's fragment into what the reader can show: task-list
  *  checkboxes become text, since sanitizing strips their type; a Graphviz
  *  fence becomes a placeholder whose source stays readable until the
@@ -327,6 +353,7 @@ async function prepare(bodyHtml: string): Promise<string> {
       if (svg) replaceWithHtml(pre, `<div class="lpMermaid"><div class="lpSvg">${svg}</div></div>`);
     }
   }
+  headingIds(doc.body);
   breakCalloutLines(doc.body);
   // A document written — or generated — with <br> spacing and empty
   // paragraphs would otherwise show, and copy, extra blank lines.

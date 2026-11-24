@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { diag } from "@/diag";
+import { BACK_TO_TOP_OFFSET } from "@/doc-scroll";
 import { renderGraphvizInDocument } from "@/graphviz";
 import { highlightCodeBlocks } from "@/prism";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
@@ -109,6 +110,10 @@ interface Props {
   removedResult: { id: number; ts: number } | null;
   /** Dissolve every mark when the signal changes. */
   clearedResults: { ts: number } | null;
+  /** Report whether the document is scrolled past its opening. */
+  onScrolledDown: (down: boolean) => void;
+  /** Scroll back to the start of the document when the signal changes. */
+  toTop: { ts: number } | null;
 }
 
 /** How the sanitized page is shown. Sandboxed first; plain if the engine
@@ -169,6 +174,8 @@ export function HtmlView({
   appearance,
   markStyle,
   markColor,
+  onScrolledDown,
+  toTop,
 }: Props) {
   const paneRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -195,6 +202,8 @@ export function HtmlView({
   const activeResultRef = useRef(activeResult);
   activeResultRef.current = activeResult;
   const gestureBase = useRef(1);
+  const onScrolledDownRef = useRef(onScrolledDown);
+  onScrolledDownRef.current = onScrolledDown;
 
   const checkSelection = useCallback(() => {
     const pane = paneRef.current;
@@ -203,6 +212,18 @@ export function HtmlView({
     diag("check", { hasPane: !!pane, hasIframe: !!iframe, hasWin: !!win });
     if (!pane || !iframe || !win) return;
     setSel(readSelection(win, pane, iframe));
+  }, []);
+
+  /** Report whether the page has scrolled past its opening, so the reader
+   *  can offer a way back to the top. */
+  const reportScroll = useCallback(() => {
+    let top = 0;
+    try {
+      top = iframeRef.current?.contentWindow?.scrollY ?? 0;
+    } catch {
+      top = 0;
+    }
+    onScrolledDownRef.current(top > BACK_TO_TOP_OFFSET);
   }, []);
 
   // Wire the frame once the sanitized page is in. The document starts as
@@ -218,6 +239,7 @@ export function HtmlView({
     setMenu(null);
     setDocReady(null);
     setBodyEmpty(false);
+    onScrolledDownRef.current(false);
     if (!tab.html) return;
 
     let stopped = false;
@@ -278,6 +300,7 @@ export function HtmlView({
         case "scroll":
           setSel(null);
           setMenu(null);
+          reportScroll();
           break;
         case "mark": {
           const id = Number(ev.id);
@@ -317,6 +340,7 @@ export function HtmlView({
       // A selection may already exist (made before the relay was heard);
       // read it once now.
       checkSelection();
+      reportScroll();
       console.info("[lamplight] iframe wired (relay)");
       scheduleMeasure();
       return true;
@@ -358,7 +382,7 @@ export function HtmlView({
         delete wired.dataset.lpReady;
       }
     };
-  }, [tab.html, frameMode, checkSelection]);
+  }, [tab.html, frameMode, checkSelection, reportScroll]);
 
   // Scale the sanitized page with CSS zoom, which keeps the frame's own
   // viewport (and therefore selection coordinates) intact.
@@ -646,6 +670,11 @@ export function HtmlView({
       scrollMarkToView(doc, scrollTo.id);
     }
   }, [scrollTo]);
+
+  useEffect(() => {
+    if (!toTop) return;
+    iframeRef.current?.contentWindow?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [toTop]);
 
   useEffect(() => {
     if (removedResult) unwrapMarks(iframeRef.current?.contentDocument, removedResult.id);

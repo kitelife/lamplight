@@ -553,6 +553,8 @@ func TestE2EMarkdown(t *testing.T) {
 	notes := filepath.Join(dir, "notes.md")
 	source := `# Markdown Notes
 
+A contents entry: [jump to the notes](#markdown-notes).
+
 <p id="target">A Markdown paragraph with a formula $a^2 + b^2 = c^2$.</p>
 
 Escaped brackets stay text: **\[UPDATE\]**, { a\[0\]++; } and \[0\].
@@ -621,6 +623,20 @@ Escaped brackets stay text: **\[UPDATE\]**, { a\[0\]++; } and \[0\].
 		return !!h1 && h1.innerText.trim() === 'Markdown Notes' &&
 			d.querySelectorAll('article li').length === 2 &&
 			d.body.innerText.indexOf('# Markdown') < 0;
+	})()`)
+	// A heading carries the id a GitHub-style anchor names, so the
+	// document's own table of contents can reach it instead of navigating
+	// the frame to the Markdown source.
+	waitFor(t, p, `document.querySelector('iframe').contentDocument.querySelector('article h1').id === 'markdown-notes'`)
+	eval(t, p, `(() => {
+		const d = document.querySelector('iframe').contentDocument;
+		const a = [...d.querySelectorAll('article a')].find(el => el.innerText.trim() === 'jump to the notes');
+		a.dispatchEvent(new d.defaultView.MouseEvent('click', {bubbles: true, cancelable: true}));
+	})()`)
+	waitFor(t, p, `(() => {
+		const f = document.querySelector('iframe');
+		const d = f.contentDocument;
+		return !!d && !!d.querySelector('article h1') && d.body.innerText.indexOf('# Markdown') < 0;
 	})()`)
 	// An Obsidian callout becomes its card: the marker is gone, the head
 	// carries the title, and the body is ordinary Markdown. Obsidian draws

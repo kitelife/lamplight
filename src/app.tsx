@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { BookMarked, History, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
+import { ArrowUp, BookMarked, History, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 import { Channel, isMyGo, onFileDrop } from "mygo-runtime";
 import { Docs, LLM, Settings, Shell, events, type Config, type Message } from "@/mygo";
 import {
@@ -1612,6 +1612,10 @@ interface TabContentProps {
 
 function TabContent(props: TabContentProps) {
   const { tab } = props;
+  /** The document is scrolled past its opening: offer a way back. */
+  const [scrolledDown, setScrolledDown] = useState(false);
+  const [toTop, setToTop] = useState<{ ts: number } | null>(null);
+  const showBackToTop = tab.kind !== "start" && scrolledDown && !tab.loading && !tab.loadError;
   const action = (kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) =>
     props.onAction(tab.id, kind, text, doc, range, prompt);
   const docAction = (kind: "translate" | "ask", text: string, prompt?: string, markup?: string) =>
@@ -1655,6 +1659,8 @@ function TabContent(props: TabContentProps) {
                   onFocusResult={(id) => props.onFocusResult(tab.id, id)}
                   removedResult={props.removedResult}
                   clearedResults={props.clearedResults}
+                  onScrolledDown={setScrolledDown}
+                  toTop={toTop}
                 />
               ) : tab.pdf ? (
                 <Suspense fallback={<div className={styles.docLoading}>正在加载 PDF 组件…</div>}>
@@ -1669,6 +1675,8 @@ function TabContent(props: TabContentProps) {
                     onFocusResult={(id) => props.onFocusResult(tab.id, id)}
                     removedResult={props.removedResult}
                     clearedResults={props.clearedResults}
+                    onScrolledDown={setScrolledDown}
+                    toTop={toTop}
                   />
                 </Suspense>
               ) : tab.loadError ? (
@@ -1680,6 +1688,20 @@ function TabContent(props: TabContentProps) {
                 <div className={styles.docLoading}>正在加载 PDF…</div>
               )}
               <ZoomControl zoom={tab.zoom} onChange={(z) => props.onPatch(tab.id, { zoom: clampZoom(z) })} />
+              {showBackToTop && (
+                <button
+                  type="button"
+                  className={
+                    styles.backToTop +
+                    (tab.results.length > 0 && !tab.split ? " " + styles.backToTopAbove : "")
+                  }
+                  onClick={() => setToTop({ ts: Date.now() })}
+                  title="回到文档开头"
+                  aria-label="回到文档开头"
+                >
+                  <ArrowUp size={16} strokeWidth={2.2} aria-hidden />
+                </button>
+              )}
               {tab.results.length > 0 && !tab.split && (
                 <button className={styles.reopenSplit} onClick={() => props.onPatch(tab.id, { split: true })}>
                   {tab.results.length} 条结果

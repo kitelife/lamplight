@@ -3,6 +3,7 @@ import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { diag } from "@/diag";
+import { BACK_TO_TOP_OFFSET } from "@/doc-scroll";
 import { DOC_TEXT_LIMIT, normalizeDocText } from "@/doc-text";
 import { DocMenu } from "@/doc-menu";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
@@ -43,6 +44,10 @@ interface Props {
   removedResult: { id: number; ts: number } | null;
   /** Dissolve every mark when the signal changes. */
   clearedResults: { ts: number } | null;
+  /** Report whether the document is scrolled past its opening. */
+  onScrolledDown: (down: boolean) => void;
+  /** Scroll back to the start of the document when the signal changes. */
+  toTop: { ts: number } | null;
 }
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -64,6 +69,8 @@ export function PdfView({
   onFocusResult,
   removedResult,
   clearedResults,
+  onScrolledDown,
+  toTop,
 }: Props) {
   const paneRef = useRef<HTMLDivElement>(null);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
@@ -77,6 +84,8 @@ export function PdfView({
   zoomRef.current = zoom;
   const onZoomRef = useRef(onZoom);
   onZoomRef.current = onZoom;
+  const onScrolledDownRef = useRef(onScrolledDown);
+  onScrolledDownRef.current = onScrolledDown;
   /** Reading position as a fraction of the pane, kept across re-renders. */
   const scrollRatio = useRef(0);
   /** "unknown" until a page renders; "none" when no text layer at all. */
@@ -256,6 +265,22 @@ export function PdfView({
     setSel(null);
     setMenu(null);
   }, [zoom]);
+
+  // Report whether the reader has scrolled past the opening, so the pane
+  // can offer a way back to the top.
+  useEffect(() => {
+    const pane = paneRef.current;
+    if (!pane) return;
+    const report = () => onScrolledDownRef.current(pane.scrollTop > BACK_TO_TOP_OFFSET);
+    report();
+    pane.addEventListener("scroll", report, { passive: true });
+    return () => pane.removeEventListener("scroll", report);
+  }, []);
+
+  useEffect(() => {
+    if (!toTop) return;
+    paneRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [toTop]);
 
   // Reflect the hovered/activated result onto its marks in the text layer.
   useEffect(() => {

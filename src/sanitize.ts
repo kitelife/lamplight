@@ -99,7 +99,19 @@ const RELAY_SRC = `
     var a = t && t.closest ? t.closest("a") : null;
     if (!a) return;
     var href = a.getAttribute("href");
-    if (!href || href.charAt(0) === "#") return;
+    if (!href) return;
+    if (href.charAt(0) === "#") {
+      // A link to a heading in the same document scrolls there. Left to the
+      // browser, it would navigate the frame to the document's own address
+      // (the injected <base>) and show its source instead of the page.
+      e.preventDefault();
+      var id = href.slice(1);
+      try { id = decodeURIComponent(id); } catch (err) {}
+      var target = id ? document.getElementById(id) : null;
+      if (target && target.scrollIntoView) target.scrollIntoView({ block: "start" });
+      else if (!id || id === "top") window.scrollTo(0, 0);
+      return;
+    }
     e.preventDefault();
     var abs = "";
     try { abs = new URL(href, document.baseURI).toString(); } catch (err) { return; }
