@@ -180,7 +180,7 @@ func (l *LLM) logoscode(ctx context.Context, cfg LogoscodeConfig, prompt string,
 	}
 	args = append(args, prompt)
 
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(ctx, bin, stripControlArgs(args)...)
 	// A neutral directory keeps the reader's project (AGENTS.md, tools)
 	// from shaping a translation.
 	cmd.Dir = os.TempDir()
@@ -258,6 +258,23 @@ func splitArgs(s string) []string {
 		args = append(args, word.String())
 	}
 	return args
+}
+
+// stripControlArgs removes the control characters argv cannot carry. A NUL
+// byte anywhere in an argument makes exec fail with EINVAL ("fork/exec …
+// invalid argument"), and a PDF's text layer introduces one whenever a glyph
+// has no Unicode mapping. Tabs and newlines stay: they are prompt layout.
+func stripControlArgs(args []string) []string {
+	out := make([]string, len(args))
+	for i, arg := range args {
+		out[i] = strings.Map(func(r rune) rune {
+			if r == '\n' || r == '\t' || !unicode.IsControl(r) {
+				return r
+			}
+			return -1
+		}, arg)
+	}
+	return out
 }
 
 // scanLogoscode reads the CLI's JSONL output and forwards text deltas.

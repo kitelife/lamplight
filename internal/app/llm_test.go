@@ -454,6 +454,33 @@ func TestLogoscodePassesExtraArgs(t *testing.T) {
 	}
 }
 
+func TestLogoscodeDropsControlCharacters(t *testing.T) {
+	// A PDF text layer can carry U+0000 for a glyph without a Unicode
+	// mapping, and a NUL byte in argv makes exec fail with EINVAL.
+	bin := fakeLogoscode(t, `echo '{"type":"text_delta","delta":"ok"}'
+`)
+	l := newLLM(newTestSettings(Config{Engine: EngineLogoscode, Logoscode: LogoscodeConfig{Command: bin}}))
+	var got strings.Builder
+	err := l.logoscode(context.Background(), LogoscodeConfig{Command: bin}, "E\x00Q = \u0000α\nnext\tline", func(s string) error {
+		got.WriteString(s)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("logoscode: %v", err)
+	}
+	if got.String() != "ok" {
+		t.Fatalf("deltas = %q", got.String())
+	}
+}
+
+func TestStripControlArgs(t *testing.T) {
+	got := stripControlArgs([]string{"run", "E\x00Q = \u0000α\nnext\tline\r\x1b"})
+	want := []string{"run", "EQ = α\nnext\tline"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("stripControlArgs = %q, want %q", got, want)
+	}
+}
+
 func TestLogoscodeErrorEvent(t *testing.T) {
 	bin := fakeLogoscode(t, `echo '{"type":"error","error":{"name":"UnknownError","data":{"message":"Model not found: no-such/model."}}}'
 `)
