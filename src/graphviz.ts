@@ -20,6 +20,11 @@ const PLACEHOLDER = "[data-lp-graphviz]";
 /** The URL schemes a link in a diagram may keep. */
 const SAFE_LINK = /^(?:https?:|mailto:)/i;
 
+/** The colors are drawn as this placeholder and become currentColor after,
+ *  so the drawing follows the reading theme without a filter layer or a
+ *  redraw when the reader switches appearance. */
+const PLACEHOLDER_COLOR = "#010203";
+
 /** scrubSvg strips what a DOT source can smuggle into the rendered SVG:
  *  scripts, inline event handlers and links that run code when clicked. The
  *  sanitizer never saw this SVG — Graphviz generated it in the parent
@@ -46,13 +51,36 @@ function scrubSvg(svg: Element): void {
   });
 }
 
+/** paintCurrentColor turns the placeholder into currentColor, which the
+ *  document's own text color resolves for both appearances. */
+function paintCurrentColor(svg: Element): void {
+  const placeholder = PLACEHOLDER_COLOR.toLowerCase();
+  const paint = ["fill", "stroke", "color", "stop-color"];
+  for (const el of [svg, ...svg.querySelectorAll("*")]) {
+    for (const attr of paint) {
+      const value = el.getAttribute(attr);
+      if (value && value.trim().toLowerCase() === placeholder) el.setAttribute(attr, "currentColor");
+    }
+  }
+}
+
+/** drawOptions paints the drawing with the placeholder color while Graphviz
+ *  renders it: no filter sits over the SVG afterwards, and the page's text
+ *  color reaches it through currentColor. */
+function drawOptions() {
+  return {
+    graphAttributes: { bgcolor: "transparent", color: PLACEHOLDER_COLOR, fontcolor: PLACEHOLDER_COLOR },
+    nodeAttributes: { color: PLACEHOLDER_COLOR, fontcolor: PLACEHOLDER_COLOR },
+    edgeAttributes: { color: PLACEHOLDER_COLOR, fontcolor: PLACEHOLDER_COLOR },
+  };
+}
+
 /** renderGraphvizInDocument draws the diagrams of a sanitized document in
  *  place. A fence that does not parse keeps its source visible and is marked
- *  as failed, so a retry (the document may still be parsing) does not try it
- *  again. */
+ *  as failed, so a retry does not try it again. */
 export async function renderGraphvizInDocument(doc: Document): Promise<void> {
   const nodes = [...doc.querySelectorAll<HTMLElement>(PLACEHOLDER)].filter(
-    (node) => !node.hasAttribute("data-lp-graphviz-ready"),
+    (node) => !node.hasAttribute("data-lp-graphviz-ready") && !node.hasAttribute("data-lp-graphviz-error"),
   );
   if (nodes.length === 0) return;
   // Claim the nodes before awaiting the renderer: a second pass must not
@@ -72,8 +100,9 @@ export async function renderGraphvizInDocument(doc: Document): Promise<void> {
     const src = node.textContent ?? "";
     if (!src.trim()) continue;
     try {
-      const svg = viz.renderSVGElement(src);
+      const svg = viz.renderSVGElement(src, drawOptions());
       scrubSvg(svg);
+      paintCurrentColor(svg);
       node.replaceChildren(node.ownerDocument.importNode(svg, true));
     } catch {
       node.setAttribute("data-lp-graphviz-error", "");

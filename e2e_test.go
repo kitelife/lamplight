@@ -571,6 +571,9 @@ Escaped brackets stay text: **\[UPDATE\]**, { a\[0\]++; } and \[0\].
 > [!tip]- Folded
 > Hidden until opened.
 
+> [!note] Inline ` + "`Read | Write`" + ` in the head
+> The head stays one inline flow.
+
 ` + "```dot\ndigraph G { a -> b; }\n```\n" +
 		// A display formula laid out over two lines, with the underscores and
 		// spacing commands Markdown would otherwise eat.
@@ -656,6 +659,20 @@ Escaped brackets stay text: **\[UPDATE\]**, { a\[0\]++; } and \[0\].
 		const card = d.querySelector('article details.lpCallout[data-callout="tip"]');
 		const body = card && card.querySelector('.lpCalloutBody');
 		return !!card && !card.open && body.getClientRects().length === 0;
+	})()`)
+	// An inline code span in the head stays part of the text: the head is a
+	// flex row, so the whole title must be one item — otherwise every text
+	// run and code span becomes its own flex item and one written line is
+	// laid out as detached columns. The kind's icon stays a vector SVG, not
+	// a rasterized diagram image.
+	waitFor(t, p, `(() => {
+		const d = document.querySelector('iframe').contentDocument;
+		const card = d.querySelector('article .lpCallout[data-callout="note"]');
+		const head = card && card.querySelector('.lpCalloutTitle .lpCalloutTitleText');
+		const code = head && head.querySelector('code');
+		const icon = card && card.querySelector('.lpCalloutTitle > svg.lpCalloutIcon');
+		return !!icon && !!code && code.parentElement === head &&
+			head.innerText.trim() === 'Inline Read | Write in the head';
 	})()`)
 	// The formula is KaTeX markup, not the raw LaTeX.
 	waitFor(t, p, `(() => {

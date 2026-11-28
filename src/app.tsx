@@ -1677,6 +1677,7 @@ function TabContent(props: TabContentProps) {
                     clearedResults={props.clearedResults}
                     onScrolledDown={setScrolledDown}
                     toTop={toTop}
+                    onOpenExternal={openExternal}
                   />
                 </Suspense>
               ) : tab.loadError ? (

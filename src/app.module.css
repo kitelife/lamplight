@@ -367,6 +367,13 @@
   background: var(--background);
 }
 
+.docShell {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
 .pdfPane {
   display: flex;
   flex-direction: column;
@@ -374,6 +381,157 @@
   gap: 16px;
   padding: 24px 12px;
   overflow: auto;
+}
+
+/* Floating PDF outline */
+
+.docToc {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.docTocToggle {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-raised);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.docTocToggle:hover,
+.docTocToggleActive {
+  color: var(--foreground);
+  border-color: var(--border-strong);
+}
+
+.docTocToggleActive {
+  border-color: var(--accent);
+}
+
+.docTocPanel {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  width: min(320px, 100%);
+  max-height: calc(100% - 44px);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-floating);
+}
+
+.docTocHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  padding: 7px 6px 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.docTocTitle {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.docTocClose {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.docTocClose:hover {
+  background: var(--surface-muted);
+  color: var(--foreground);
+}
+
+.docTocScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+
+.docTocList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.docTocItem {
+  margin: 0;
+}
+
+.docTocLink,
+.docTocStatic {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.docTocLink {
+  cursor: pointer;
+}
+
+.docTocLink:hover {
+  background: var(--surface-muted);
+}
+
+.docTocActive,
+.docTocActive:hover {
+  background: var(--accent-subtle);
+  color: var(--accent-strong);
+}
+
+.docTocLabel {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.docTocStatic {
+  color: var(--text-secondary);
 }
 
 .pdfPage {
@@ -425,6 +583,28 @@
 
 .pdfText .markedContent {
   display: contents;
+}
+
+/* PDF link annotations: transparent hit areas above the text layer, so a
+ * printed table of contents can keep its links. */
+.pdfLinks {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.pdfLink {
+  position: absolute;
+  display: block;
+  border-radius: 2px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.pdfLink:hover {
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 34%, transparent);
 }
 
 .docLoading {
@@ -2152,4 +2332,60 @@
   display: flex;
   justify-content: flex-end;
   gap: 6px;
+}
+
+/* The page could not render: the reader needs a way back instead of a
+   blank window. Also used by the crash panel that runs outside React. */
+
+.crashPane {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px;
+  text-align: center;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.crashTitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.crashText {
+  margin: 0;
+  max-width: 420px;
+  color: var(--text-secondary);
+}
+
+.crashDetail {
+  margin: 0;
+  max-width: min(560px, 90vw);
+  max-height: 32vh;
+  overflow: auto;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 11px;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.crashButton {
+  margin-top: 6px;
+  padding: 7px 18px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
 }

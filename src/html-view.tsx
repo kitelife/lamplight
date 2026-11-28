@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { diag } from "@/diag";
 import { BACK_TO_TOP_OFFSET } from "@/doc-scroll";
 import { renderGraphvizInDocument } from "@/graphviz";
@@ -14,8 +14,10 @@ import {
   type SelectionAt,
 } from "@/selection";
 import { DocMenu } from "@/doc-menu";
+import { DocToc } from "@/doc-toc";
 import { documentText } from "@/doc-text";
 import { documentMarkup } from "@/doc-markup";
+import { markdownToc, type MarkdownTocEntry } from "@/markdown-toc";
 import { SelectionToolbar } from "@/selection-toolbar";
 import type { Tab } from "@/types";
 import { clampZoom, wheelZoom } from "@/zoom";
@@ -226,6 +228,39 @@ export function HtmlView({
     onScrolledDownRef.current(top > BACK_TO_TOP_OFFSET);
   }, []);
 
+  // A Markdown document's headings are its outline. They carry stable ids,
+  // so an entry both names a heading and scrolls to it.
+  const toc = useMemo(
+    () => (tab.format === "markdown" ? markdownToc(tab.html) : []),
+    [tab.format, tab.html],
+  );
+  const tocJumpTimer = useRef(0);
+  const [tocDismiss, setTocDismiss] = useState(0);
+  useEffect(() => () => window.clearTimeout(tocJumpTimer.current), []);
+
+  const jumpToHeading = useCallback((entry: MarkdownTocEntry) => {
+    setSel(null);
+    setMenu(null);
+    window.clearTimeout(tocJumpTimer.current);
+    // The frame may still be parsing when an entry is clicked.
+    const attempt = (tries: number) => {
+      let target: HTMLElement | null = null;
+      try {
+        target = iframeRef.current?.contentDocument?.getElementById(entry.id) ?? null;
+      } catch {
+        target = null;
+      }
+      if (target) {
+        target.scrollIntoView({ block: "start", behavior: "smooth" });
+        return;
+      }
+      if (tries < 20) {
+        tocJumpTimer.current = window.setTimeout(() => attempt(tries + 1), 100);
+      }
+    };
+    attempt(0);
+  }, []);
+
   // Wire the frame once the sanitized page is in. The document starts as
   // about:blank, soon replaced by the srcdoc page, so the frame is wired
   // only once the injected <base> marker is there. Its events arrive
@@ -273,6 +308,9 @@ export function HtmlView({
           checkSelection();
           break;
         case "mousedown":
+          // A click inside the iframe cannot reach the window listener the
+          // outline uses for outside clicks, so the relay reports it.
+          setTocDismiss((n) => n + 1);
           setMenu(null);
           if (!ev.mark) setSel(null);
           break;
@@ -385,12 +423,21 @@ export function HtmlView({
   }, [tab.html, frameMode, checkSelection, reportScroll]);
 
   // Scale the sanitized page with CSS zoom, which keeps the frame's own
-  // viewport (and therefore selection coordinates) intact.
+  // viewport (and therefore selection coordinates) intact. It rides on the
+  // body rather than the root element: WebKit repaints every layer of a
+  // zoomed root, and a long document of drawings made that a paint storm.
+  // Rapid wheel or pinch changes are coalesced into one frame.
   useEffect(() => {
-    const doc = iframeRef.current?.contentDocument;
-    if (!doc?.documentElement) return;
-    if (zoom === 1) doc.documentElement.style.removeProperty("zoom");
-    else doc.documentElement.style.setProperty("zoom", String(zoom));
+    let frame = 0;
+    const apply = () => {
+      frame = 0;
+      const body = iframeRef.current?.contentDocument?.body;
+      if (!body) return;
+      if (zoom === 1) body.style.removeProperty("zoom");
+      else body.style.setProperty("zoom", String(zoom));
+    };
+    frame = window.requestAnimationFrame(apply);
+    return () => window.cancelAnimationFrame(frame);
   }, [zoom, docReady, frameLoaded, tab.html, frameMode]);
 
   // Reader mode puts the page's main body in the reader's own typography;
@@ -564,6 +611,8 @@ export function HtmlView({
   // their source; draw the Graphviz SVG once the frame is wired. The frame
   // can be wired before its body has fully parsed, so keep looking for a
   // moment — rendered fences are skipped, so the extra passes are cheap.
+  // The drawing is painted in currentColor, so it follows the reading theme
+  // without a filter over it.
   useEffect(() => {
     if (docReady !== true || tab.format !== "markdown" || !tab.html?.includes("data-lp-graphviz")) return;
     let cancelled = false;
@@ -642,11 +691,10 @@ export function HtmlView({
     }
     rules.push("}");
     if (markdown) {
-      const invert = appearance === "dark" ? "invert(1) hue-rotate(180deg)" : "none";
-      rules.push(
-        `:root[data-flavor] ::selection { background: ${pick("--accent-subtle")}; }`,
-        `:root[data-flavor] .lpSvg, :root[data-flavor] .lpGraphviz svg { filter: ${invert}; }`,
-      );
+      // Diagrams are colored when they are drawn (Pele's CSS variables,
+      // Graphviz's render options), so the flavor only has to tint the
+      // selection here.
+      rules.push(`:root[data-flavor] ::selection { background: ${pick("--accent-subtle")}; }`);
     } else {
       rules.push(
         `html[data-flavor] { background: ${pick("--background")}; }`,
@@ -706,58 +754,61 @@ export function HtmlView({
   };
 
   return (
-    <div ref={paneRef} className={styles.docPane}>
-      {tab.loading ? (
-        <div className={styles.docLoading}>
-          <Skeleton label="正在加载页面" lines={6} />
-        </div>
-      ) : tab.loadError ? (
-        <div className={styles.docError}>
-          <p className={styles.docErrorTitle}>无法加载页面</p>
-          <p className={styles.docErrorText}>{tab.loadError}</p>
-        </div>
-      ) : tab.html ? (
-        <iframe
-          key={frameMode}
-          ref={iframeRef}
-          className={styles.docFrame}
-          title={tab.title || tab.url}
-          srcDoc={tab.html}
-          sandbox={frameMode === "sandbox" ? "allow-scripts allow-same-origin" : undefined}
-        />
-      ) : null}
-      {docReady === false && !tab.loading && (
-        <p className={styles.paneBanner}>无法访问页面内容，请右键 → Inspect Element 查看控制台日志并反馈</p>
-      )}
-      {bodyEmpty && docReady && !tab.loading && !tab.loadError && (
-        <p className={styles.paneBanner} role="status">
-          页面没有可见正文：该站点可能依赖 JavaScript 渲染，抓取后仍为空。可复制链接到浏览器中打开。
-        </p>
-      )}
-      {readerMode && readerFailed && !tab.loading && !tab.loadError && (
-        <p className={styles.paneBanner} role="status">
-          未能识别页面正文，已保留原页面。可以关闭阅读模式继续阅读。
-        </p>
-      )}
-      {menu && docReady === true && (
-        <DocMenu
-          x={menu.x}
-          y={menu.y}
-          onTranslate={() => runDocAction("translate")}
-          onAsk={(question) => runDocAction("ask", question)}
-          onClose={() => setMenu(null)}
-        />
-      )}
-      {sel && (
-        <SelectionToolbar
-          sel={sel}
-          paneWidth={paneRef.current?.clientWidth ?? 600}
-          onTranslate={() => act("translate")}
-          onAsk={(prompt) => act("ask", prompt)}
-          onNote={(note) => act("note", note)}
-          onClose={() => setSel(null)}
-        />
-      )}
+    <div className={styles.docShell}>
+      <div ref={paneRef} className={styles.docPane}>
+        {tab.loading ? (
+          <div className={styles.docLoading}>
+            <Skeleton label="正在加载页面" lines={6} />
+          </div>
+        ) : tab.loadError ? (
+          <div className={styles.docError}>
+            <p className={styles.docErrorTitle}>无法加载页面</p>
+            <p className={styles.docErrorText}>{tab.loadError}</p>
+          </div>
+        ) : tab.html ? (
+          <iframe
+            key={frameMode}
+            ref={iframeRef}
+            className={styles.docFrame}
+            title={tab.title || tab.url}
+            srcDoc={tab.html}
+            sandbox={frameMode === "sandbox" ? "allow-scripts allow-same-origin" : undefined}
+          />
+        ) : null}
+        {docReady === false && !tab.loading && (
+          <p className={styles.paneBanner}>无法访问页面内容，请右键 → Inspect Element 查看控制台日志并反馈</p>
+        )}
+        {bodyEmpty && docReady && !tab.loading && !tab.loadError && (
+          <p className={styles.paneBanner} role="status">
+            页面没有可见正文：该站点可能依赖 JavaScript 渲染，抓取后仍为空。可复制链接到浏览器中打开。
+          </p>
+        )}
+        {readerMode && readerFailed && !tab.loading && !tab.loadError && (
+          <p className={styles.paneBanner} role="status">
+            未能识别页面正文，已保留原页面。可以关闭阅读模式继续阅读。
+          </p>
+        )}
+        {menu && docReady === true && (
+          <DocMenu
+            x={menu.x}
+            y={menu.y}
+            onTranslate={() => runDocAction("translate")}
+            onAsk={(question) => runDocAction("ask", question)}
+            onClose={() => setMenu(null)}
+          />
+        )}
+        {sel && (
+          <SelectionToolbar
+            sel={sel}
+            paneWidth={paneRef.current?.clientWidth ?? 600}
+            onTranslate={() => act("translate")}
+            onAsk={(prompt) => act("ask", prompt)}
+            onNote={(note) => act("note", note)}
+            onClose={() => setSel(null)}
+          />
+        )}
+      </div>
+      <DocToc entries={toc} onSelect={jumpToHeading} closeSignal={tocDismiss} />
     </div>
   );
 }

@@ -6,9 +6,15 @@ import "./style.css";
 import "./prism-theme.css";
 import "./theme-flavors.css";
 import App from "./app";
+import { ErrorBoundary } from "./error-boundary";
+import { installCrashRecovery } from "./crash-recovery";
+
+installCrashRecovery();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );

@@ -6,6 +6,7 @@ import { diag } from "@/diag";
 import { BACK_TO_TOP_OFFSET } from "@/doc-scroll";
 import { DOC_TEXT_LIMIT, normalizeDocText } from "@/doc-text";
 import { DocMenu } from "@/doc-menu";
+import { DocToc } from "@/doc-toc";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
 import {
   markTextInDoc,
@@ -48,6 +49,9 @@ interface Props {
   onScrolledDown: (down: boolean) => void;
   /** Scroll back to the start of the document when the signal changes. */
   toTop: { ts: number } | null;
+  /** Open a link that lives outside the document, such as a URL entry in
+   *  its outline. */
+  onOpenExternal: (url: string) => void;
 }
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -55,6 +59,79 @@ function base64ToBytes(b64: string): Uint8Array {
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
+}
+
+type PdfOutlineNode = Awaited<ReturnType<PDFDocumentProxy["getOutline"]>>[number];
+
+/** One outline entry, flattened into what the panel needs. Keys stay stable
+ *  across re-renders so the selected entry can be highlighted. */
+interface TocEntry {
+  key: string;
+  title: string;
+  dest: PdfOutlineNode["dest"];
+  url: string | null;
+  disabled: boolean;
+  children: TocEntry[];
+}
+
+function tocEntries(nodes: PdfOutlineNode[], parent = ""): TocEntry[] {
+  return nodes.map((node, i) => {
+    const key = parent ? `${parent}.${i}` : String(i);
+    return {
+      key,
+      title: normalizeDocText(node.title) || "未命名章节",
+      dest: node.dest,
+      url: node.url,
+      disabled: !node.dest && !node.url,
+      children: tocEntries(node.items ?? [], key),
+    };
+  });
+}
+
+/** Resolve an outline destination to a page and, when the destination names
+ *  one, the PDF y coordinate to put near the top of the pane. */
+async function outlineTarget(
+  pdf: PDFDocumentProxy,
+  dest: PdfOutlineNode["dest"],
+): Promise<{ pageNumber: number; y: number | null } | null> {
+  if (!dest) return null;
+  const explicit = typeof dest === "string" ? await pdf.getDestination(dest) : dest;
+  if (!Array.isArray(explicit) || explicit.length === 0) return null;
+  const ref = explicit[0];
+  const index =
+    typeof ref === "number" ? ref : await pdf.getPageIndex(ref as { num: number; gen: number });
+  if (!Number.isFinite(index) || index < 0) return null;
+
+  // destArray[1] is the view mode, followed by its parameters, in PDF user
+  // space. Zoom and horizontal position are deliberately ignored.
+  const mode = (explicit[1] as { name?: string } | undefined)?.name;
+  let y: number | null = null;
+  if (mode === "XYZ") y = typeof explicit[3] === "number" ? explicit[3] : null;
+  else if (mode === "FitH" || mode === "FitBH") y = typeof explicit[2] === "number" ? explicit[2] : null;
+  else if (mode === "FitR") y = typeof explicit[5] === "number" ? explicit[5] : null;
+  return { pageNumber: index + 1, y };
+}
+
+/** PDF pages are appended asynchronously after the document opens, so an
+ *  outline click can land before its page placeholder exists. */
+function waitForPdfPage(pane: HTMLElement, num: number, timeout = 4000): Promise<HTMLElement | null> {
+  const find = () => pane.querySelector<HTMLElement>(`[data-lp-pdf-page][data-page="${num}"]`);
+  const found = find();
+  if (found) return Promise.resolve(found);
+  return new Promise((resolve) => {
+    const start = performance.now();
+    const tick = () => {
+      const el = find();
+      if (el) {
+        resolve(el);
+      } else if (performance.now() - start > timeout) {
+        resolve(null);
+      } else {
+        window.setTimeout(tick, 50);
+      }
+    };
+    tick();
+  });
 }
 
 /** The left pane of a PDF tab: pdf.js pages with a selectable text layer. */
@@ -71,9 +148,13 @@ export function PdfView({
   clearedResults,
   onScrolledDown,
   toTop,
+  onOpenExternal,
 }: Props) {
   const paneRef = useRef<HTMLDivElement>(null);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const [outline, setOutline] = useState<TocEntry[]>([]);
+  /** Latest click handler for the link annotations rendered into pages. */
+  const followLinkRef = useRef<(dest: PdfOutlineNode["dest"], url: string | null) => void>(() => {});
   const [error, setError] = useState("");
   const [sel, setSel] = useState<SelectionAt | null>(null);
   /** The document's context menu, in viewport coordinates. */
@@ -144,6 +225,21 @@ export function PdfView({
     };
   }, [tab.pdf?.path, tab.pdf?.data]);
 
+  // Load the document outline once per PDF. A book without one keeps the
+  // toolbar and its toggle out of the way.
+  useEffect(() => {
+    setOutline([]);
+    if (!pdf) return;
+    let alive = true;
+    pdf.getOutline().then(
+      (nodes) => alive && setOutline(tocEntries(nodes ?? [])),
+      (err) => console.error("pdf outline:", err),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [pdf]);
+
   // Track the pane's width. ResizeObserver fires with 0 while the tab is
   // hidden; keeping the last positive width avoids rescaling, and rebuilding
   // on return, until the tab is actually shown at a new size.
@@ -193,7 +289,9 @@ export function PdfView({
           if (!entry.isIntersecting) continue;
           io.unobserve(entry.target);
           const num = Number((entry.target as HTMLElement).dataset.page);
-          void renderPage(pdf, entry.target as HTMLElement, num, scale, dpr).then((spans) => {
+          void renderPage(pdf, entry.target as HTMLElement, num, scale, dpr, (dest, url) =>
+            followLinkRef.current(dest, url),
+          ).then((spans) => {
             if (spans > 0) setTextInfo("some");
             else setTextInfo((prev) => (prev === "some" ? prev : "none"));
             markRestoredRef.current();
@@ -302,6 +400,46 @@ export function PdfView({
     if (clearedResults && paneRef.current) unwrapAllMarks(paneRef.current.ownerDocument);
   }, [clearedResults]);
 
+  /** Follow a PDF destination: scroll to its page and point, or hand an
+   *  external link to the system browser. Outline entries and link
+   *  annotations both resolve here. */
+  const followDestination = async (dest: PdfOutlineNode["dest"], url: string | null) => {
+    const pane = paneRef.current;
+    if (!dest) {
+      if (url) onOpenExternal(url);
+      return;
+    }
+    if (!pdf || !pane) return;
+    try {
+      const target = await outlineTarget(pdf, dest);
+      if (!target) {
+        if (url) onOpenExternal(url);
+        return;
+      }
+      const pageEl = await waitForPdfPage(pane, target.pageNumber);
+      if (!pageEl) return;
+      const page = await pdf.getPage(target.pageNumber);
+      const base = page.getViewport({ scale: 1 });
+      const scale = pageEl.clientWidth > 0 ? pageEl.clientWidth / base.width : 1;
+      const viewport = page.getViewport({ scale });
+      const y =
+        target.y === null
+          ? 0
+          : Math.max(0, Math.min(viewport.height, viewport.convertToViewportPoint(0, target.y)[1]));
+      setSel(null);
+      setMenu(null);
+      pane.scrollTo({ top: Math.max(0, pageEl.offsetTop - 12 + y), behavior: "smooth" });
+    } catch (err) {
+      console.error("pdf destination:", err);
+    }
+  };
+
+  // The page renderer is asynchronous and lives outside this component;
+  // hand it the current resolver for the life of the render.
+  followLinkRef.current = (dest, url) => {
+    void followDestination(dest, url);
+  };
+
   const runDocAction = async (kind: "translate" | "ask", prompt?: string) => {
     if (!pdf) return;
     setMenu(null);
@@ -322,89 +460,92 @@ export function PdfView({
   };
 
   return (
-    <div
-      ref={paneRef}
-      className={styles.docPane + " " + styles.pdfPane}
-      onMouseUp={(e) => {
-        // Synchronous, and never for a press on the toolbar itself: a timer
-        // here would run between the toolbar button's mouseup and its click
-        // and race the toolbar away.
-        if (!(e.target as Element | null)?.closest?.("[data-lp-toolbar]")) checkSelection();
-      }}
-      onMouseDown={(e) => {
-        // A press on the toolbar is its own business; only a press on the
-        // document (not on a mark) dismisses the toolbar.
-        if (!(e.target as Element | null)?.closest?.("mark.lp-mark, [data-lp-toolbar]")) setSel(null);
-      }}
-      onClick={(e) => {
-        // A click on an existing mark reveals its card in the assistant.
-        const mark = (e.target as Element | null)?.closest?.("mark.lp-mark[data-lp-id]");
-        const id = Number(mark?.getAttribute("data-lp-id"));
-        if (Number.isFinite(id)) onFocusResult(id);
-      }}
-      onScroll={() => {
-        setSel(null);
-        setMenu(null);
-      }}
-      onContextMenu={(e) => {
-        if (!pdf) return;
-        e.preventDefault();
-        setSel(null);
-        setMenu({ x: e.clientX, y: e.clientY });
-      }}
-    >
-      {!pdf && !error && (
-        <div className={styles.docLoading}>
-          <Skeleton label="正在加载 PDF" lines={6} />
-        </div>
-      )}
-      {error && (
-        <div className={styles.docError}>
-          <p className={styles.docErrorTitle}>无法打开 PDF</p>
-          <p className={styles.docErrorText}>{error}</p>
-        </div>
-      )}
-      {textInfo === "none" && (
-        <p className={styles.paneBanner}>此 PDF 没有可选中的文本（可能是扫描图像件），无法划选翻译</p>
-      )}
-      {extracting && (
-        <p className={styles.paneBanner} role="status">
-          正在提取正文…
-        </p>
-      )}
-      {extractError && (
-        <p className={styles.paneBanner} role="alert">
-          {extractError}
-        </p>
-      )}
-      {menu && pdf && (
-        <DocMenu
-          x={menu.x}
-          y={menu.y}
-          onTranslate={() => void runDocAction("translate")}
-          onAsk={(question) => void runDocAction("ask", question)}
-          onClose={() => setMenu(null)}
-        />
-      )}
-      {sel && (
-        <SelectionToolbar
-          sel={sel}
-          paneWidth={paneRef.current?.clientWidth ?? 600}
-          onTranslate={() => {
-            onAction("translate", sel.text, paneRef.current!.ownerDocument, sel.range);
-            setSel(null);
-          }}
-          onAsk={(prompt) => {
-            onAction("ask", sel.text, paneRef.current!.ownerDocument, sel.range, prompt);
-            setSel(null);
-          }}
-          onNote={(note) => {
-            onAction("note", sel.text, paneRef.current!.ownerDocument, sel.range, note);
-            setSel(null);
-          }}
-          onClose={() => setSel(null)}
-        />
-      )}
+    <div className={styles.docShell}>
+      <div
+        ref={paneRef}
+        className={styles.docPane + " " + styles.pdfPane}
+        onMouseUp={(e) => {
+          // Synchronous, and never for a press on the toolbar itself: a timer
+          // here would run between the toolbar button's mouseup and its click
+          // and race the toolbar away.
+          if (!(e.target as Element | null)?.closest?.("[data-lp-toolbar]")) checkSelection();
+        }}
+        onMouseDown={(e) => {
+          // A press on the toolbar is its own business; only a press on the
+          // document (not on a mark) dismisses the toolbar.
+          if (!(e.target as Element | null)?.closest?.("mark.lp-mark, [data-lp-toolbar]")) setSel(null);
+        }}
+        onClick={(e) => {
+          // A click on an existing mark reveals its card in the assistant.
+          const mark = (e.target as Element | null)?.closest?.("mark.lp-mark[data-lp-id]");
+          const id = Number(mark?.getAttribute("data-lp-id"));
+          if (Number.isFinite(id)) onFocusResult(id);
+        }}
+        onScroll={() => {
+          setSel(null);
+          setMenu(null);
+        }}
+        onContextMenu={(e) => {
+          if (!pdf) return;
+          e.preventDefault();
+          setSel(null);
+          setMenu({ x: e.clientX, y: e.clientY });
+        }}
+      >
+        {!pdf && !error && (
+          <div className={styles.docLoading}>
+            <Skeleton label="正在加载 PDF" lines={6} />
+          </div>
+        )}
+        {error && (
+          <div className={styles.docError}>
+            <p className={styles.docErrorTitle}>无法打开 PDF</p>
+            <p className={styles.docErrorText}>{error}</p>
+          </div>
+        )}
+        {textInfo === "none" && (
+          <p className={styles.paneBanner}>此 PDF 没有可选中的文本（可能是扫描图像件），无法划选翻译</p>
+        )}
+        {extracting && (
+          <p className={styles.paneBanner} role="status">
+            正在提取正文…
+          </p>
+        )}
+        {extractError && (
+          <p className={styles.paneBanner} role="alert">
+            {extractError}
+          </p>
+        )}
+        {menu && pdf && (
+          <DocMenu
+            x={menu.x}
+            y={menu.y}
+            onTranslate={() => void runDocAction("translate")}
+            onAsk={(question) => void runDocAction("ask", question)}
+            onClose={() => setMenu(null)}
+          />
+        )}
+        {sel && (
+          <SelectionToolbar
+            sel={sel}
+            paneWidth={paneRef.current?.clientWidth ?? 600}
+            onTranslate={() => {
+              onAction("translate", sel.text, paneRef.current!.ownerDocument, sel.range);
+              setSel(null);
+            }}
+            onAsk={(prompt) => {
+              onAction("ask", sel.text, paneRef.current!.ownerDocument, sel.range, prompt);
+              setSel(null);
+            }}
+            onNote={(note) => {
+              onAction("note", sel.text, paneRef.current!.ownerDocument, sel.range, note);
+              setSel(null);
+            }}
+            onClose={() => setSel(null)}
+          />
+        )}
+      </div>
+      <DocToc entries={outline} onSelect={(entry) => void followDestination(entry.dest, entry.url)} />
     </div>
   );
 }
@@ -415,6 +556,7 @@ async function renderPage(
   num: number,
   scale: number,
   dpr: number,
+  onLink: (dest: PdfOutlineNode["dest"], url: string | null) => void,
 ): Promise<number> {
   const page = await pdf.getPage(num);
   const viewport = page.getViewport({ scale });
@@ -441,6 +583,49 @@ async function renderPage(
     container: textLayer,
     viewport,
   }).render();
+
+  // Link annotations are transparent hit areas over the page, separate from
+  // the selectable text layer. This is how a printed table of contents in
+  // the PDF keeps its links.
+  try {
+    const linkLayer = document.createElement("div");
+    linkLayer.className = styles.pdfLinks ?? "pdfLinks";
+    const annotations = await page.getAnnotations({ intent: "display" });
+    for (const ann of annotations) {
+      if (ann.subtype !== "Link") continue;
+      const dest = (ann.dest ?? null) as PdfOutlineNode["dest"];
+      const url = typeof ann.url === "string" ? ann.url : null;
+      const rect = ann.rect;
+      if ((!dest && !url) || !Array.isArray(rect) || rect.length !== 4) continue;
+      const [x1, y1] = viewport.convertToViewportPoint(rect[0], rect[1]);
+      const [x2, y2] = viewport.convertToViewportPoint(rect[2], rect[3]);
+      if (![x1, y1, x2, y2].every(Number.isFinite)) continue;
+      const left = Math.min(x1, x2);
+      const top = Math.min(y1, y2);
+      const width = Math.abs(x2 - x1);
+      const height = Math.abs(y2 - y1);
+      if (width < 1 || height < 1) continue;
+      const link = document.createElement("a");
+      link.className = styles.pdfLink ?? "pdfLink";
+      link.href = "#";
+      link.setAttribute("aria-label", url ? `打开链接 ${url}` : "跳转到文档中的章节");
+      if (url) link.title = url;
+      link.style.left = `${left}px`;
+      link.style.top = `${top}px`;
+      link.style.width = `${width}px`;
+      link.style.height = `${height}px`;
+      link.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onLink(dest, url);
+      });
+      linkLayer.appendChild(link);
+    }
+    if (linkLayer.childElementCount > 0) div.appendChild(linkLayer);
+  } catch (err) {
+    console.error("pdf links:", err);
+  }
+
   return textLayer.childElementCount;
 }
 

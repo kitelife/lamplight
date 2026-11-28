@@ -21,7 +21,7 @@ import { mathExtensions } from "@/markdown-math";
 import { flattenForeignObjects, katexMath, normalizeMermaidMath } from "@/mermaid-math";
 import { repairMermaid } from "@/mermaid-source";
 import { sanitizeHtml } from "@/sanitize";
-import { renderSvgSource } from "@/svg-embed";
+import { renderSvgSource, svgImg } from "@/svg-embed";
 import prismThemeCss from "./prism-theme.css?inline";
 
 /** Formula text for the KaTeX pass: markup characters escaped so it stays
@@ -130,26 +130,25 @@ const DOC_CSS = `
   }
   .lpCalloutTitle {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 0.45em;
     margin: 0.15em 0 0.45em;
     color: var(--callout-color);
     font-weight: 650;
     line-height: 1.5;
   }
-  .lpCalloutTitle::before {
-    content: "";
-    flex: none;
-    width: 0.55em;
-    height: 0.55em;
-    border-radius: 50%;
-    background: currentColor;
-  }
+  /* The kind's icon rides on the head's first line. */
+  .lpCalloutIcon { flex: none; width: 1em; height: 1em; margin-top: 0.25em; }
+  /* The title is one inline flow inside the flex head. Without this the
+     flex container would blockify every text run and code span, turning a
+     single written line into a row of detached columns. */
+  .lpCalloutTitleText { flex: 1 1 auto; min-width: 0; }
   details.lpCallout > summary.lpCalloutTitle { cursor: pointer; }
   details.lpCallout > summary.lpCalloutTitle::-webkit-details-marker { display: none; }
   details.lpCallout > summary.lpCalloutTitle::after {
     content: "";
     flex: none;
+    margin-top: 0.5em;
     margin-left: auto;
     width: 0.45em;
     height: 0.45em;
@@ -196,14 +195,11 @@ const DOC_CSS = `
   pre > code { font-size: 13px; }
   .lpGraphviz { margin: 0 0 1.15em; }
   .lpGraphviz > pre { margin: 0; }
-  .lpGraphviz svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+  .lpGraphviz svg { display: block; max-width: 100%; height: auto; margin: 0 auto; color: var(--md-fg); }
   .lpGraphviz[data-lp-graphviz-error] > pre { border-color: #c0392b; }
-  /* Graphviz draws dark strokes on a transparent ground; flip them for the
-     dark reading mode. The hue rotation restores the source's colors. */
-  @media (prefers-color-scheme: dark) {
-    .lpGraphviz svg { filter: invert(1) hue-rotate(180deg); }
-  }
-  .lpSvg { display: block; max-width: 100%; height: auto; margin: 0 0 1.15em; }
+  /* Diagram images: a drawing of the model's own (lpSvg) and one pasted
+     into the document (lpSvgDoc). The latter keeps its own colors. */
+  img.lpSvg, .lpSvgDoc { display: block; max-width: 100%; height: auto; margin: 0 0 1.15em; }
   .lpMermaid {
     margin: 0 0 1.15em;
     padding: 12px 8px;
@@ -214,10 +210,25 @@ const DOC_CSS = `
     text-align: center;
   }
   .lpMermaid .lpSvg { margin: 0 auto; }
-  /* A diagram embedded as an image carries its light colors; flip it for
-     the dark reading mode, as the Graphviz drawings are flipped. */
+  /* Pele draws with CSS variables, so Mermaid follows the reading theme
+     without a filter layer over the whole drawing. */
+  :root[data-theme="dark"] .lpMermaid {
+    --pele-bg: transparent;
+    --pele-fg: var(--md-fg);
+    --pele-muted: var(--md-muted);
+    --pele-line: var(--md-fg);
+    --pele-surface: var(--md-code-bg);
+    --pele-surface-alt: color-mix(in srgb, var(--md-code-bg) 82%, var(--md-fg));
+    --pele-border: var(--md-border);
+    --pele-accent: var(--md-link);
+  }
+  /* A model-drawn image carries its light colors; flip it for the dark
+     reading mode. Only the image is filtered, and only while it is on
+     screen — an authored diagram (lpSvgDoc) opts out. */
+  :root[data-theme="dark"] img.lpSvg:not(.lpSvgDoc) { filter: invert(1) hue-rotate(180deg); }
+  :root[data-theme="light"] img.lpSvg:not(.lpSvgDoc) { filter: none; }
   @media (prefers-color-scheme: dark) {
-    .lpSvg { filter: invert(1) hue-rotate(180deg); }
+    :root:not([data-theme]) img.lpSvg:not(.lpSvgDoc) { filter: invert(1) hue-rotate(180deg); }
   }
   table { border-collapse: collapse; width: 100%; display: block; overflow-x: auto; }
   th, td { border: 1px solid var(--md-border); padding: 0.42em 0.75em; text-align: left; }
@@ -352,6 +363,28 @@ async function prepare(bodyHtml: string): Promise<string> {
       const svg = await renderMermaid(code.textContent ?? "");
       if (svg) replaceWithHtml(pre, `<div class="lpMermaid"><div class="lpSvg">${svg}</div></div>`);
     }
+  }
+  // A diagram pasted into the document becomes a lazy <img>: one raster per
+  // visible drawing instead of thousands of live SVG nodes the reader lays
+  // out and repaints on every scroll. Clippings carry a dozen big drawings,
+  // which is what made the web view stall. An SVG with HTML in a
+  // foreignObject (Mermaid's labels) stays inline, since an image cannot
+  // show it.
+  for (const svg of [...doc.querySelectorAll("svg")]) {
+    if (svg.parentElement?.closest("svg")) continue;
+    // A callout's icon is a glyph, not a drawing: it must stay vector so it
+    // follows the head's color and never rasterizes into an <img>.
+    if (svg.classList.contains("lpCalloutIcon")) continue;
+    if (svg.closest(".lpMermaid") || svg.querySelector("foreignObject")) continue;
+    const img = svgImg(doc, svg);
+    // The drawing's words stay reachable to assistive technology even
+    // though the image itself is one raster.
+    const words = (svg.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (words) img.setAttribute("alt", words.slice(0, 200));
+    img.classList.add("lpSvgDoc");
+    img.setAttribute("loading", "lazy");
+    img.setAttribute("decoding", "async");
+    svg.replaceWith(img);
   }
   headingIds(doc.body);
   breakCalloutLines(doc.body);

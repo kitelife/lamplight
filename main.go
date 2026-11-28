@@ -5,6 +5,7 @@ import (
 	"log"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -24,6 +25,35 @@ var (
 	shellSvc   *app.Shell
 	mainShell  = &nativeShell{}
 )
+
+// recoveryMu guards lastRecovery: a page that takes its web content process
+// down on every load must not turn into a reload loop.
+var (
+	recoveryMu   sync.Mutex
+	lastRecovery time.Time
+)
+
+// recoveryInterval is how soon a second crash may reload again. A process
+// that dies again inside it is left to the reader, who can close and reopen
+// the window, rather than reloading forever.
+const recoveryInterval = 10 * time.Second
+
+// reloadAfterCrash brings the page back after its web content process
+// crashed or was killed. The process takes the whole page with it — the
+// window shows its background color, which reads as a white screen — and
+// only a reload recreates it; the page then restores the last session.
+func reloadAfterCrash(page *mygo.Page) {
+	recoveryMu.Lock()
+	defer recoveryMu.Unlock()
+	now := time.Now()
+	if now.Sub(lastRecovery) < recoveryInterval {
+		log.Printf("lamplight: page lost again within %s; not reloading", recoveryInterval)
+		return
+	}
+	lastRecovery = now
+	log.Printf("lamplight: reloading the page after a crash")
+	page.Reload()
+}
 
 // tabColumnWidth matches the .sidebar width in the page, so the address
 // field's left edge lines up with the tab column's right border.
@@ -356,6 +386,22 @@ func showMainWindow() {
 			mainShell.documentOpen = false
 			mainShell.readerAvailable = false
 			mainShell.readerActive = false
+			// A web content process that crashes (a heavy page, memory
+			// pressure) leaves the window blank while the native title bar
+			// keeps painting. Nothing in the page can recover from that, so
+			// the shell reloads it here; the page restores its session.
+			page := web.Page()
+			page.OnRenderProcessGone(func(reason string) {
+				log.Printf("lamplight: web content process gone: %s", reason)
+				if !quitting && !web.IsDestroyed() {
+					reloadAfterCrash(page)
+				}
+			})
+			page.OnDidFailLoad(func(loadErr *mygo.LoadError) {
+				// The frontend is embedded, so this is rare: an engine that
+				// refused the page, or a reload that raced a dying process.
+				log.Printf("lamplight: page load failed: %v", loadErr)
+			})
 		}
 		// A file dropped anywhere on the window opens in the reader. The
 		// native surface may take the drop before the page does, so its
