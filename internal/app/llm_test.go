@@ -320,7 +320,7 @@ func TestTranslatePromptsPreserveMarkup(t *testing.T) {
 		t.Fatalf("requests = %d, want 2", len(systems))
 	}
 	for _, system := range systems {
-		for _, want := range []string{"Markdown", "heading levels", "fenced code", "list type and nesting"} {
+		for _, want := range []string{"Markdown", "heading levels", "exact original level", "fenced code", "list type and nesting", "reasoning or thinking process"} {
 			if !strings.Contains(system, want) {
 				t.Errorf("system prompt lacks %q: %s", want, system)
 			}

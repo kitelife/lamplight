@@ -1067,6 +1067,15 @@ func TestE2EDocumentMenu(t *testing.T) {
 		return !!rich && !!rich.querySelector('strong') && !!rich.querySelector('.katex');
 	})()`)
 
+	// The body markup carries each heading's level, so the model can keep
+	// subheadings distinct in its translation.
+	docBody := lastLLMRequest()
+	for _, want := range []string{"# E2E Article", "## Styled Heading"} {
+		if !strings.Contains(docBody, want) {
+			t.Errorf("document translation misses heading %q: %s", want, docBody)
+		}
+	}
+
 	// A result collapses and expands from its header.
 	eval(t, p, `document.querySelector('article[data-lp-kind="translate"] button[aria-expanded="true"]').click()`)
 	waitFor(t, p, `!document.querySelector('article[data-lp-kind="translate"] [data-lp-rich]')`)
