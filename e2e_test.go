@@ -855,18 +855,29 @@ func TestE2EAnthology(t *testing.T) {
 	})()`
 	openAnthology := `document.querySelector('button[aria-label="文选"]').click()`
 
-	// The tab's menu offers collecting the document.
+	// The tab's menu offers collecting the document, with optional labels.
 	eval(t, p, openMenu)
-	waitFor(t, p, `[...document.querySelectorAll('[role="menu"] button')].some(b => b.textContent.trim() === '收藏')`)
+	waitFor(t, p, `[...document.querySelectorAll('[role="menu"] button')].some(b => b.textContent.trim() === '收藏…')`)
+	clickButton(t, p, "收藏…")
+	waitFor(t, p, `document.querySelector('input[aria-label="文档标签"]')`)
+	eval(t, p, fmt.Sprintf(`(() => {
+		const input = document.querySelector('input[aria-label="文档标签"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, %q);
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+	})()`, "AI 论文"))
 	clickButton(t, p, "收藏")
+	waitFor(t, p, `document.querySelector('input[aria-label="文档标签"]') === null`)
 	waitFor(t, p, `document.querySelector('[role="menu"]') === null`)
 
-	// The anthology page lists it.
+	// The anthology page lists it with its labels.
 	eval(t, p, openAnthology)
 	waitFor(t, p, `document.querySelector('section[aria-label="文选"]') !== null`)
 	waitFor(t, p, `(() => {
 		const item = document.querySelector('section[aria-label="文选"] button[data-lp-anthology-item]');
-		return !!item && item.textContent.indexOf('E2E Article') >= 0;
+		const page = document.querySelector('section[aria-label="文选"]');
+		return !!item && item.textContent.indexOf('E2E Article') >= 0 &&
+			!!page && page.innerText.indexOf('AI') >= 0 && page.innerText.indexOf('论文') >= 0;
 	})()`)
 
 	// × takes it out of the anthology, leaving the empty page.
@@ -881,8 +892,11 @@ func TestE2EAnthology(t *testing.T) {
 	eval(t, p, `document.querySelector('section[aria-label="文选"] button[aria-label="关闭文选"]').click()`)
 	waitFor(t, p, `document.querySelector('section[aria-label="文选"]') === null`)
 	eval(t, p, openMenu)
-	waitFor(t, p, `[...document.querySelectorAll('[role="menu"] button')].some(b => b.textContent.trim() === '收藏')`)
+	waitFor(t, p, `[...document.querySelectorAll('[role="menu"] button')].some(b => b.textContent.trim() === '收藏…')`)
+	clickButton(t, p, "收藏…")
+	waitFor(t, p, `document.querySelector('input[aria-label="文档标签"]')`)
 	clickButton(t, p, "收藏")
+	waitFor(t, p, `document.querySelector('input[aria-label="文档标签"]') === null`)
 	waitFor(t, p, `document.querySelector('[role="menu"]') === null`)
 	eval(t, p, openAnthology)
 	waitFor(t, p, `document.querySelector('section[aria-label="文选"] button[data-lp-anthology-item]') !== null`)
@@ -922,6 +936,93 @@ func TestE2EAnthologyKeepsResults(t *testing.T) {
 		return !!card && card.innerText.indexOf('收藏时的翻译。') >= 0;
 	})()`)
 	waitFor(t, p, `document.querySelector('iframe').contentDocument.querySelector('mark.lp-mark[data-lp-id]') !== null`)
+
+	if errs := pageErrors(t, p); errs != "" {
+		t.Fatalf("e2e: page errors: %s", errs)
+	}
+}
+
+// TestE2EAnthologyFiltersByTagAndTitle seeds collected documents with labels,
+// then filters them by a label, searches their titles and relabels one.
+func TestE2EAnthologyFiltersByTagAndTitle(t *testing.T) {
+	now := time.Now().UnixMilli()
+	session := fmt.Sprintf(`{"version":1,"tabs":[],"active":0,"favorites":[
+		{"kind":"html","title":"Attention Is All You Need","url":%q,"source":"web","split":true,"splitWidth":440,"zoom":1,"favoritedAt":%d,"tags":["AI","论文"]},
+		{"kind":"html","title":"Transformer Notes","url":%q,"source":"web","split":true,"splitWidth":440,"zoom":1,"favoritedAt":%d,"tags":["AI","笔记"]},
+		{"kind":"html","title":"Cooking at Home","url":%q,"source":"web","split":true,"splitWidth":440,"zoom":1,"favoritedAt":%d,"tags":["生活"]}
+	]}`, articleURL+"?attention", now, articleURL+"?notes", now-1000, articleURL+"?cooking", now-2000)
+	w := newE2EWindowWithSession(t, session)
+	p := w.Page()
+
+	waitFor(t, p, `document.querySelector('button[aria-label="文选"]')`)
+	eval(t, p, `document.querySelector('button[aria-label="文选"]').click()`)
+	countItems := `document.querySelectorAll('section[aria-label="文选"] button[data-lp-anthology-item]').length`
+	waitFor(t, p, countItems+` === 3`)
+
+	// Every collected document shows the labels it carries.
+	waitFor(t, p, `document.querySelectorAll('section[aria-label="文选"] button[data-lp-anthology-item-tag]').length === 5`)
+
+	// A label chip filters the list down to its documents.
+	eval(t, p, `[...document.querySelectorAll('section[aria-label="文选"] button[data-lp-anthology-tag]')].find(b => b.textContent.indexOf('AI') === 0).click()`)
+	waitFor(t, p, countItems+` === 2`)
+	waitFor(t, p, `(() => {
+		const names = [...document.querySelectorAll('section[aria-label="文选"] span')].map(n => n.textContent);
+		return names.indexOf('Attention Is All You Need') >= 0 && names.indexOf('Transformer Notes') >= 0 && names.indexOf('Cooking at Home') < 0;
+	})()`)
+
+	// "全部" clears the label filter.
+	eval(t, p, `[...document.querySelectorAll('section[aria-label="文选"] button[data-lp-anthology-tag]')].find(b => b.textContent.indexOf('全部') === 0).click()`)
+	waitFor(t, p, countItems+` === 3`)
+
+	// Search narrows the list by title.
+	waitFor(t, p, `document.querySelector('section[aria-label="文选"] input[aria-label="搜索收藏文档"]')`)
+	eval(t, p, fmt.Sprintf(`(() => {
+		const input = document.querySelector('section[aria-label="文选"] input[aria-label="搜索收藏文档"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, %q);
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+	})()`, "trans"))
+	waitFor(t, p, countItems+` === 1`)
+	waitFor(t, p, `document.querySelector('section[aria-label="文选"] button[data-lp-anthology-item]').textContent.indexOf('Transformer Notes') >= 0`)
+
+	// Clearing the search restores every document.
+	eval(t, p, `document.querySelector('section[aria-label="文选"] button[aria-label="清除搜索"]').click()`)
+	waitFor(t, p, countItems+` === 3`)
+
+	// A label on the row itself also filters.
+	eval(t, p, `[...document.querySelectorAll('section[aria-label="文选"] button[data-lp-anthology-item-tag]')].find(b => b.textContent.trim() === '生活').click()`)
+	waitFor(t, p, countItems+` === 1`)
+	waitFor(t, p, `document.querySelector('section[aria-label="文选"] button[data-lp-anthology-item]').textContent.indexOf('Cooking at Home') >= 0`)
+
+	// A search with no matches explains the miss.
+	eval(t, p, fmt.Sprintf(`(() => {
+		const input = document.querySelector('section[aria-label="文选"] input[aria-label="搜索收藏文档"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, %q);
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+	})()`, "zzz"))
+	waitFor(t, p, countItems+` === 0`)
+	waitFor(t, p, `document.querySelector('section[aria-label="文选"]').innerText.indexOf('没有匹配的收藏文档') >= 0`)
+
+	// Editing the labels of a collected document offers them as a filter.
+	eval(t, p, `document.querySelector('section[aria-label="文选"] button[aria-label="清除搜索"]').click()`)
+	waitFor(t, p, countItems+` === 1`)
+	eval(t, p, `[...document.querySelectorAll('section[aria-label="文选"] button[data-lp-anthology-item-tag]')].find(b => b.textContent.trim() === '生活').click()`)
+	waitFor(t, p, countItems+` === 3`)
+	eval(t, p, `document.querySelector('section[aria-label="文选"] button[aria-label="编辑标签"]').click()`)
+	waitFor(t, p, `document.querySelector('input[aria-label="文档标签"]')`)
+	eval(t, p, fmt.Sprintf(`(() => {
+		const input = document.querySelector('input[aria-label="文档标签"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, %q);
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+	})()`, "AI 精选"))
+	clickButton(t, p, "保存")
+	waitFor(t, p, `document.querySelector('input[aria-label="文档标签"]') === null`)
+	waitFor(t, p, `[...document.querySelectorAll('section[aria-label="文选"] button[data-lp-anthology-tag]')].some(b => b.textContent.indexOf('精选') === 0)`)
+	eval(t, p, `[...document.querySelectorAll('section[aria-label="文选"] button[data-lp-anthology-tag]')].find(b => b.textContent.indexOf('精选') === 0).click()`)
+	waitFor(t, p, countItems+` === 1`)
+	waitFor(t, p, `document.querySelector('section[aria-label="文选"] button[data-lp-anthology-item]').textContent.indexOf('Attention Is All You Need') >= 0`)
 
 	if errs := pageErrors(t, p); errs != "" {
 		t.Fatalf("e2e: page errors: %s", errs)

@@ -44,7 +44,12 @@ export interface RecentDoc extends SavedTab {
 export interface FavoriteDoc extends SavedTab {
   /** When the reader collected it, oldest first by comparison. */
   favoritedAt: number;
+  /** The reader's own labels, used to filter the anthology. */
+  tags?: string[];
 }
+
+/** The most labels one collected document may carry. */
+export const MAX_FAVORITE_TAGS = 16;
 
 export interface SavedSession {
   version: number;
@@ -131,15 +136,42 @@ export function recentFromTab(tab: Tab): RecentDoc {
 
 /** favoriteFromTab snapshots a tab for the anthology, reading context and
  *  all, so opening it later brings back the results and marks it had. */
-export function favoriteFromTab(tab: Tab): FavoriteDoc {
-  return { ...savedTab(tab), favoritedAt: Date.now() };
+export function favoriteFromTab(tab: Tab, tags?: string[]): FavoriteDoc {
+  const doc: FavoriteDoc = { ...savedTab(tab), favoritedAt: Date.now() };
+  const labels = normalizeTags(tags);
+  if (labels) doc.tags = labels;
+  return doc;
 }
 
 /** recentFromFavorite opens a collected document like a history entry,
  *  with the context saved when it was collected. */
 export function recentFromFavorite(doc: FavoriteDoc): RecentDoc {
-  const { favoritedAt, ...tab } = doc;
+  const { favoritedAt, tags, ...tab } = doc;
+  void tags;
   return { ...tab, updatedAt: favoritedAt };
+}
+
+/** parseTags reads the labels a reader typed: commas, spaces and line breaks
+ *  separate them, repeats collapse, and the order is kept. */
+export function parseTags(input: string): string[] {
+  return normalizeTags(input.split(/[,，、;；\s]+/)) ?? [];
+}
+
+/** normalizeTags keeps the labels of a saved favorite or a typed list clean:
+ *  strings only, trimmed, no empties, no case-insensitive repeats and no more
+ *  than the anthology is willing to show. */
+export function normalizeTags(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const labels: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const label = item.trim().replace(/\s+/g, " ");
+    if (!label) continue;
+    if (labels.some((seen) => seen.toLowerCase() === label.toLowerCase())) continue;
+    labels.push(label);
+    if (labels.length === MAX_FAVORITE_TAGS) break;
+  }
+  return labels.length > 0 ? labels : undefined;
 }
 
 /** recentKey identifies a document across sessions. */
@@ -235,7 +267,13 @@ function normalizeFavorite(value: unknown): FavoriteDoc | null {
   const tab = normalizeTab(value);
   if (!tab) return null;
   const favoritedAt = (value as { favoritedAt?: unknown }).favoritedAt;
-  return { ...tab, favoritedAt: typeof favoritedAt === "number" ? favoritedAt : 0 };
+  const doc: FavoriteDoc = {
+    ...tab,
+    favoritedAt: typeof favoritedAt === "number" ? favoritedAt : 0,
+  };
+  const tags = normalizeTags((value as { tags?: unknown }).tags);
+  if (tags) doc.tags = tags;
+  return doc;
 }
 
 function normalizeTab(value: unknown): SavedTab | null {

@@ -1768,6 +1768,117 @@
   font-size: 13px;
 }
 
+/* Search and label filters above the collected list. */
+
+.anthologyTools {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 0 8px;
+}
+
+.anthologySearch {
+  position: relative;
+}
+
+.anthologySearchIcon {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.anthologySearchInput {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 13px;
+  color: var(--foreground);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 34px;
+}
+
+.anthologySearchInput::placeholder {
+  color: var(--text-muted);
+}
+
+.anthologySearchInput:focus {
+  outline: 2px solid var(--accent-subtle);
+  outline-offset: -1px;
+  border-color: var(--accent);
+}
+
+.anthologySearchInput::-webkit-search-cancel-button {
+  display: none;
+}
+
+.anthologySearchClear {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+
+.anthologySearchClear:hover {
+  background: var(--border-subtle);
+  color: var(--foreground);
+}
+
+.anthologyFilters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.anthologyFilterLabel {
+  margin-right: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.anthologyFilterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.anthologyFilterChip:hover {
+  color: var(--foreground);
+  border-color: var(--accent);
+}
+
+.anthologyFilterChipActive {
+  color: var(--foreground);
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+
+.anthologyFilterCount {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
 .anthologyClose {
   flex: none;
   border: 0;
@@ -1812,6 +1923,12 @@
 }
 
 .anthologyRowItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.anthologyRowMain {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1873,6 +1990,58 @@
   font-size: 12px;
 }
 
+.anthologyRowTags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 8px 64px;
+}
+
+.anthologyTag {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 9px;
+  cursor: default;
+}
+
+.anthologyRowTags .anthologyTag {
+  cursor: pointer;
+}
+
+.anthologyRowTags .anthologyTag:hover {
+  border-color: var(--accent);
+  color: var(--foreground);
+}
+
+.anthologyTagActive {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+  color: var(--foreground);
+}
+
+.anthologyTagEdit {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 7px 8px;
+  border-radius: 8px;
+}
+
+.anthologyTagEdit:hover {
+  background: var(--surface-muted);
+  color: var(--foreground);
+}
+
 .anthologyRemove {
   flex: none;
   border: 0;
@@ -1887,6 +2056,52 @@
 
 .anthologyRemove:hover {
   background: var(--surface-muted);
+  color: var(--foreground);
+}
+
+/* Favorite tag editor */
+
+.tagModal {
+  width: min(460px, 100%);
+}
+
+.tagPreview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 24px;
+  margin-top: 10px;
+}
+
+.tagPreviewEmpty {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.tagSuggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.tagSuggestionsLabel {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.tagSuggestionChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tagSuggestionChip {
+  cursor: pointer;
+}
+
+.tagSuggestionChip:hover {
+  border-color: var(--accent);
   color: var(--foreground);
 }
 

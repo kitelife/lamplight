@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, BookMarked, History, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
+import { ArrowUp, BookMarked, History, PanelLeftClose, PanelLeftOpen, Search, Tag } from "lucide-react";
 import { Channel, isMyGo, onFileDrop } from "mygo-runtime";
 import { Docs, LLM, Settings, Shell, events, type Config, type Message } from "@/mygo";
 import {
@@ -26,6 +26,7 @@ import {
   favoriteFromTab,
   recentFromFavorite,
   recentKey,
+  normalizeTags,
   RECENT_HOME_LIMIT,
   type FavoriteDoc,
   type RecentDoc,
@@ -36,6 +37,7 @@ import { selectionMarkup } from "@/doc-markup";
 import { HtmlView } from "@/html-view";
 import { ResultsPanel } from "@/results-panel";
 import { SettingsDialog } from "@/settings-dialog";
+import { FavoriteTagsDialog } from "@/favorite-tags-dialog";
 import { DEFAULT_RESULT_FONT_SIZE } from "@/result-font";
 import { DEFAULT_DOC_WIDTH, clampDocWidth } from "@/doc-width";
 import { DEFAULT_DOC_FONT_SIZE, clampDocFontSize } from "@/doc-font";
@@ -199,6 +201,17 @@ function remapResults(results: ResultItem[]): ResultItem[] {
   );
 }
 
+/** What the tag editor is working on: a tab about to be collected, or a
+ *  favorite already in the anthology. */
+interface TagEditorState {
+  mode: "collect" | "edit";
+  key: string;
+  title: string;
+  url: string;
+  tags: string[];
+  tabId?: number;
+}
+
 export default function App() {
   const [tabs, setTabs] = useState<Tab[]>(() => [makeTab()]);
   const [activeId, setActiveId] = useState(() => tabs[0]!.id);
@@ -228,6 +241,8 @@ export default function App() {
   const [recent, setRecent] = useState<RecentDoc[]>([]);
   /** Documents collected in the anthology, newest first. */
   const [favorites, setFavorites] = useState<FavoriteDoc[]>([]);
+  /** The tag editor: open while the reader labels one collected document. */
+  const [tagEditor, setTagEditor] = useState<TagEditorState | null>(null);
   /** The latest tabs, for callbacks that read state outside render. */
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
@@ -736,18 +751,74 @@ export default function App() {
     });
   }, []);
 
-  /** Collect a tab in the anthology, or take it out again. A document is
-   *  identified by where it came from, so collecting it twice is the same
-   *  document. */
-  const toggleFavorite = useCallback((id: number) => {
+  /** Open the tag editor for a tab: collecting it the first time, or
+   *  relabeling the entry already in the anthology. */
+  const openFavoriteTags = useCallback((id: number) => {
     const tab = tabsRef.current.find((t) => t.id === id);
     if (!tab || tab.kind === "start" || !tab.url || isGuideUrl(tab.url)) return;
     const key = recentKey(tab);
+    const existing = favoritesRef.current.find((doc) => recentKey(doc) === key);
+    setTagEditor({
+      mode: existing ? "edit" : "collect",
+      key,
+      title: tab.title || baseName(tab.url),
+      url: tab.url,
+      tabId: id,
+      tags: existing?.tags ?? [],
+    });
+  }, []);
+
+  /** Open the tag editor for an entry already listed in the anthology. */
+  const editFavoriteTags = useCallback((doc: FavoriteDoc) => {
+    setTagEditor({
+      mode: "edit",
+      key: recentKey(doc),
+      title: doc.title || baseName(doc.url),
+      url: doc.url,
+      tags: doc.tags ?? [],
+    });
+  }, []);
+
+  /** Save what the tag editor collected: a fresh favorite, or the labels of
+   *  one already in the anthology. */
+  const saveFavoriteTags = useCallback(
+    (tags: string[]) => {
+      const editor = tagEditor;
+      if (!editor) return;
+      const labels = normalizeTags(tags);
+      if (editor.mode === "collect") {
+        const tab = tabsRef.current.find((t) => t.id === editor.tabId);
+        if (!tab) {
+          setTagEditor(null);
+          return;
+        }
+        const doc = favoriteFromTab(tab, labels);
+        setFavorites((list) => {
+          const next = [doc, ...list.filter((seen) => recentKey(seen) !== editor.key)];
+          favoritesRef.current = next;
+          return next;
+        });
+      } else {
+        setFavorites((list) => {
+          const next = list.map((doc) =>
+            recentKey(doc) === editor.key ? { ...doc, tags: labels } : doc,
+          );
+          favoritesRef.current = next;
+          return next;
+        });
+      }
+      setTagEditor(null);
+    },
+    [tagEditor],
+  );
+
+  /** Take a tab's document out of the anthology from its own menu. */
+  const unfavoriteTab = useCallback((id: number) => {
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (!tab) return;
+    const key = recentKey(tab);
     setFavorites((list) => {
-      const exists = list.some((doc) => recentKey(doc) === key);
-      const next = exists
-        ? list.filter((doc) => recentKey(doc) !== key)
-        : [favoriteFromTab(tab), ...list.filter((doc) => recentKey(doc) !== key)];
+      const next = list.filter((doc) => recentKey(doc) !== key);
       favoritesRef.current = next;
       return next;
     });
@@ -1096,6 +1167,17 @@ export default function App() {
   );
 
   const favoriteKeys = useMemo(() => new Set(favorites.map((doc) => recentKey(doc))), [favorites]);
+  /** Labels already in use, so the tag editor can offer them in one click. */
+  const favoriteTagSuggestions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const doc of favorites) {
+      for (const label of doc.tags ?? []) {
+        const key = label.toLowerCase();
+        if (!seen.has(key)) seen.set(key, label);
+      }
+    }
+    return [...seen.values()].sort((a, b) => a.localeCompare(b, "zh-Hans-CN"));
+  }, [favorites]);
 
   const activeTab = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
 
@@ -1239,7 +1321,8 @@ export default function App() {
                   canFavorite={tab.kind !== "start" && !!tab.url && !isGuideUrl(tab.url)}
                   favorited={favoriteKeys.has(recentKey(tab))}
                   onSelect={selectTab}
-                  onToggleFavorite={toggleFavorite}
+                  onEditTags={openFavoriteTags}
+                  onRemoveFavorite={unfavoriteTab}
                 />
               ))}
             </div>
@@ -1295,6 +1378,7 @@ export default function App() {
               favorites={favorites}
               openKeys={openKeys}
               onSelect={openFavorite}
+              onEditTags={editFavoriteTags}
               onRemove={removeFavorite}
               onClose={closeAnthology}
             />
@@ -1323,6 +1407,17 @@ export default function App() {
       </button>
 
       <SettingsDialog open={settingsOpen} config={config} onClose={() => setSettingsOpen(false)} onSave={saveConfig} />
+      <FavoriteTagsDialog
+        key={tagEditor?.key ?? "closed"}
+        open={tagEditor !== null}
+        mode={tagEditor?.mode ?? "collect"}
+        title={tagEditor?.title ?? ""}
+        url={tagEditor?.url ?? ""}
+        tags={tagEditor?.tags ?? []}
+        suggestions={favoriteTagSuggestions}
+        onSave={saveFavoriteTags}
+        onClose={() => setTagEditor(null)}
+      />
     </div>
   );
 }
@@ -1338,7 +1433,8 @@ function SideTabItem({
   onSelect,
   onClose,
   onRename,
-  onToggleFavorite,
+  onEditTags,
+  onRemoveFavorite,
 }: {
   tab: Tab;
   active: boolean;
@@ -1347,7 +1443,8 @@ function SideTabItem({
   onSelect: (id: number) => void;
   onClose: (id: number) => void;
   onRename: (id: number, title: string) => void;
-  onToggleFavorite: (id: number) => void;
+  onEditTags: (id: number) => void;
+  onRemoveFavorite: (id: number) => void;
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [editing, setEditing] = useState(false);
@@ -1403,7 +1500,7 @@ function SideTabItem({
         // Keep the menu inside the window, clear of any edge.
         setMenu({
           x: Math.max(8, Math.min(e.clientX, window.innerWidth - 168)),
-          y: Math.max(8, Math.min(e.clientY, window.innerHeight - 126)),
+          y: Math.max(8, Math.min(e.clientY, window.innerHeight - 176)),
         });
       }}
     >
@@ -1449,17 +1546,43 @@ function SideTabItem({
             style={{ left: menu.x, top: menu.y }}
             onContextMenu={(e) => e.preventDefault()}
           >
-            {canFavorite && (
+            {canFavorite && !favorited && (
               <button
                 type="button"
                 role="menuitem"
                 data-lp-favorite-toggle=""
                 onClick={() => {
                   setMenu(null);
-                  onToggleFavorite(tab.id);
+                  onEditTags(tab.id);
                 }}
               >
-                {favorited ? "取消收藏" : "收藏"}
+                收藏…
+              </button>
+            )}
+            {canFavorite && favorited && (
+              <button
+                type="button"
+                role="menuitem"
+                data-lp-favorite-edit=""
+                onClick={() => {
+                  setMenu(null);
+                  onEditTags(tab.id);
+                }}
+              >
+                编辑标签…
+              </button>
+            )}
+            {canFavorite && favorited && (
+              <button
+                type="button"
+                role="menuitem"
+                data-lp-favorite-toggle=""
+                onClick={() => {
+                  setMenu(null);
+                  onRemoveFavorite(tab.id);
+                }}
+              >
+                取消收藏
               </button>
             )}
             <button
@@ -1984,20 +2107,26 @@ function HistoryPanel({
 }
 
 /** The anthology page: documents the reader collected from a tab's menu,
- *  kept for another sitting. A click opens one; × takes it out again. */
+ *  kept for another sitting. A click opens one; × takes it out again, and
+ *  the reader can search the titles or filter by the labels they added. */
 function AnthologyPage({
   favorites,
   openKeys,
   onSelect,
+  onEditTags,
   onRemove,
   onClose,
 }: {
   favorites: FavoriteDoc[];
   openKeys: Set<string>;
   onSelect: (doc: FavoriteDoc) => void;
+  onEditTags: (doc: FavoriteDoc) => void;
   onRemove: (doc: FavoriteDoc) => void;
   onClose: () => void;
 }) {
+  const [query, setQuery] = useState("");
+  const [activeTag, setActiveTag] = useState<string | null>(null);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -2006,10 +2135,61 @@ function AnthologyPage({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  // With nothing left to search, the field and its filter go away.
+  useEffect(() => {
+    if (favorites.length === 0) {
+      setQuery("");
+      setActiveTag(null);
+    }
+  }, [favorites.length]);
+
   const items = useMemo(
     () => [...favorites].sort((a, b) => b.favoritedAt - a.favoritedAt),
     [favorites],
   );
+
+  /** Every label in the anthology, with how many documents carry it. */
+  const tags = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+    for (const doc of favorites) {
+      for (const label of doc.tags ?? []) {
+        const key = label.toLowerCase();
+        const entry = counts.get(key);
+        if (entry) entry.count += 1;
+        else counts.set(key, { label, count: 1 });
+      }
+    }
+    return [...counts.values()].sort((a, b) => a.label.localeCompare(b.label, "zh-Hans-CN"));
+  }, [favorites]);
+
+  // A label stops filtering once its last document leaves the anthology.
+  useEffect(() => {
+    if (activeTag && !tags.some((entry) => entry.label.toLowerCase() === activeTag.toLowerCase())) {
+      setActiveTag(null);
+    }
+  }, [tags, activeTag]);
+
+  const needle = query.trim().toLowerCase();
+  const filtered = useMemo(
+    () =>
+      items.filter((doc) => {
+        if (
+          activeTag &&
+          !(doc.tags ?? []).some((label) => label.toLowerCase() === activeTag.toLowerCase())
+        ) {
+          return false;
+        }
+        return !needle || (doc.title || baseName(doc.url)).toLowerCase().includes(needle);
+      }),
+    [items, activeTag, needle],
+  );
+
+  const summary =
+    items.length === 0
+      ? "收藏的文档会出现在这里"
+      : filtered.length === items.length
+        ? `收藏了 ${items.length} 篇文档`
+        : `收藏了 ${items.length} 篇文档 · 显示 ${filtered.length} 篇`;
 
   return (
     <section className={styles.anthology} aria-label="文选">
@@ -2017,9 +2197,7 @@ function AnthologyPage({
         <header className={styles.anthologyHeader}>
           <div>
             <h1 className={styles.anthologyTitle}>文选</h1>
-            <p className={styles.anthologySub}>
-              {items.length > 0 ? `收藏了 ${items.length} 篇文档` : "收藏的文档会出现在这里"}
-            </p>
+            <p className={styles.anthologySub}>{summary}</p>
           </div>
           <button
             type="button"
@@ -2031,6 +2209,7 @@ function AnthologyPage({
             ×
           </button>
         </header>
+
         {items.length === 0 ? (
           <div className={styles.anthologyEmpty}>
             <p className={styles.anthologyEmptyTitle}>还没有收藏的文档</p>
@@ -2039,42 +2218,157 @@ function AnthologyPage({
             </p>
           </div>
         ) : (
-          <ul className={styles.anthologyList}>
-            {items.map((doc) => {
-              const open = openKeys.has(recentKey(doc));
-              return (
-                <li key={recentKey(doc)} className={styles.anthologyRowItem}>
+          <>
+            <div className={styles.anthologyTools}>
+              <div className={styles.anthologySearch}>
+                <Search
+                  className={styles.anthologySearchIcon}
+                  size={14}
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  className={styles.anthologySearchInput}
+                  aria-label="搜索收藏文档"
+                  placeholder="搜索文档标题"
+                  spellCheck={false}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && query) {
+                      e.stopPropagation();
+                      setQuery("");
+                    }
+                  }}
+                />
+                {query && (
                   <button
                     type="button"
-                    data-lp-anthology-item=""
-                    className={styles.anthologyItem}
-                    onClick={() => onSelect(doc)}
-                    title={doc.url}
-                  >
-                    <span className={styles.anthologyKind}>{kindLabel(doc)}</span>
-                    <span className={styles.anthologyText}>
-                      <span className={styles.anthologyName}>{doc.title || baseName(doc.url)}</span>
-                      <span className={styles.anthologyMeta}>
-                        {doc.results.length > 0 ? `${doc.results.length} 条结果 · ` : ""}
-                        {doc.source === "file" ? "本地文件" : safeHost(doc.url)}
-                        {` · 收藏于 ${timeAgo(doc.favoritedAt)}`}
-                        {open ? " · 已在标签页中打开" : ""}
-                      </span>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.anthologyRemove}
-                    onClick={() => onRemove(doc)}
-                    title="取消收藏"
-                    aria-label="取消收藏"
+                    className={styles.anthologySearchClear}
+                    onClick={() => setQuery("")}
+                    title="清除搜索"
+                    aria-label="清除搜索"
                   >
                     ×
                   </button>
-                </li>
-              );
-            })}
-          </ul>
+                )}
+              </div>
+
+              {tags.length > 0 && (
+                <div className={styles.anthologyFilters} role="group" aria-label="按标签筛选">
+                  <span className={styles.anthologyFilterLabel}>标签</span>
+                  <button
+                    type="button"
+                    className={
+                      styles.anthologyFilterChip + (activeTag === null ? " " + styles.anthologyFilterChipActive : "")
+                    }
+                    aria-pressed={activeTag === null}
+                    onClick={() => setActiveTag(null)}
+                  >
+                    全部
+                  </button>
+                  {tags.map(({ label, count }) => {
+                    const active = activeTag !== null && activeTag.toLowerCase() === label.toLowerCase();
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        data-lp-anthology-tag=""
+                        className={
+                          styles.anthologyFilterChip + (active ? " " + styles.anthologyFilterChipActive : "")
+                        }
+                        aria-pressed={active}
+                        onClick={() => setActiveTag(active ? null : label)}
+                      >
+                        {label}
+                        <span className={styles.anthologyFilterCount}>{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {filtered.length === 0 ? (
+              <div className={styles.anthologyEmpty}>
+                <p className={styles.anthologyEmptyTitle}>没有匹配的收藏文档</p>
+                <p className={styles.anthologyEmptyHint}>
+                  {needle ? `没有标题包含「${query.trim()}」的文档。` : `没有带「${activeTag}」标签的文档。`}
+                </p>
+              </div>
+            ) : (
+              <ul className={styles.anthologyList}>
+                {filtered.map((doc) => {
+                  const open = openKeys.has(recentKey(doc));
+                  return (
+                    <li key={recentKey(doc)} className={styles.anthologyRowItem}>
+                      <div className={styles.anthologyRowMain}>
+                        <button
+                          type="button"
+                          data-lp-anthology-item=""
+                          className={styles.anthologyItem}
+                          onClick={() => onSelect(doc)}
+                          title={doc.url}
+                        >
+                          <span className={styles.anthologyKind}>{kindLabel(doc)}</span>
+                          <span className={styles.anthologyText}>
+                            <span className={styles.anthologyName}>{doc.title || baseName(doc.url)}</span>
+                            <span className={styles.anthologyMeta}>
+                              {doc.results.length > 0 ? `${doc.results.length} 条结果 · ` : ""}
+                              {doc.source === "file" ? "本地文件" : safeHost(doc.url)}
+                              {` · 收藏于 ${timeAgo(doc.favoritedAt)}`}
+                              {open ? " · 已在标签页中打开" : ""}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.anthologyTagEdit}
+                          onClick={() => onEditTags(doc)}
+                          title="编辑标签"
+                          aria-label="编辑标签"
+                        >
+                          <Tag size={14} strokeWidth={1.8} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.anthologyRemove}
+                          onClick={() => onRemove(doc)}
+                          title="取消收藏"
+                          aria-label="取消收藏"
+                        >
+                          ×
+                        </button>
+                      </div>
+                      {(doc.tags ?? []).length > 0 && (
+                        <div className={styles.anthologyRowTags}>
+                          {(doc.tags ?? []).map((label) => {
+                            const active = activeTag !== null && activeTag.toLowerCase() === label.toLowerCase();
+                            return (
+                              <button
+                                key={label}
+                                type="button"
+                                data-lp-anthology-item-tag=""
+                                className={
+                                  styles.anthologyTag + (active ? " " + styles.anthologyTagActive : "")
+                                }
+                                aria-pressed={active}
+                                title={`只看「${label}」标签`}
+                                onClick={() => setActiveTag(active ? null : label)}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </>
         )}
       </div>
     </section>
