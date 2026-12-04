@@ -267,8 +267,8 @@ PDF 按页增量建立 mark，避免每页遍历全部结果。
   归档改为基于 `*os.File` 的流式解压，不再整本读入内存
   （哈希仍会完整读一遍文件，属 I/O 而非内存占用）；
   `epubLimit` 超限时明确报错“文件过大”
-- [ ] P2-3 未做：render/sanitize 仍在主线程（Worker 无可靠 DOMParser，
-  Go 侧净化会复制白名单并改变安全模型，留待单独 spike）
+- [ ] P2-3 本次不实施（收尾）：render/sanitize 仍在主线程（Worker 无可靠
+  DOMParser，Go 侧净化会复制白名单并改变安全模型），留作后续独立 spike
 
 ---
 
