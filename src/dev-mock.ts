@@ -81,7 +81,8 @@ function samplePdfBase64(): string {
 export async function mockReadPDF(path: string): Promise<string> {
   await sleep(300);
   if (path !== "/mock/sample.pdf") throw new Error(`mock: no such file: ${path}`);
-  return samplePdfBase64();
+  // The app serves a PDF by URL; browser mode uses a data URL instead.
+  return "data:application/pdf;base64," + samplePdfBase64();
 }
 
 export async function mockReadHTML(path: string): Promise<FetchedDoc> {

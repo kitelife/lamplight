@@ -66,12 +66,84 @@ export function markTextInDoc(doc: Document, text: string, id: number, root?: Pa
   const scope = root ?? doc.body ?? doc.documentElement;
   if (!scope) return false;
   if (scope.querySelector(`mark.lp-mark[data-lp-id="${id}"]`)) return true;
-  const needle = text.replace(/\s+/g, " ").trim();
-  if (!needle) return false;
+  return markTextsInDoc(doc, [{ text, id }], scope) === 0;
+}
 
+/** A restored result to mark: the text it was selected from and its id. */
+export interface RestoredMark {
+  text: string;
+  id: number;
+}
+
+/** markTextsInDoc marks a whole batch of restored results against one index
+ *  of the document, instead of walking the document once per result. It
+ *  returns how many entries could not be located, so a caller waiting for a
+ *  page to finish loading can retry. */
+export function markTextsInDoc(doc: Document, entries: RestoredMark[], root?: ParentNode): number {
+  const scope = root ?? doc.body ?? doc.documentElement;
+  if (!scope || entries.length === 0) return entries.length;
+  let missing = 0;
+  const pending: RestoredMark[] = [];
+  for (const entry of entries) {
+    if (!entry.text) {
+      missing++;
+      continue;
+    }
+    if (scope.querySelector(`mark.lp-mark[data-lp-id="${entry.id}"]`)) continue;
+    pending.push(entry);
+  }
+  if (pending.length === 0) return missing;
+
+  const index = indexDocText(doc, scope);
+  const spans: MarkSpan[] = [];
+  for (const entry of pending) {
+    const needle = entry.text.replace(/\s+/g, " ").trim();
+    if (!needle) {
+      missing++;
+      continue;
+    }
+    const span = findSpan(needle, index);
+    if (!span) {
+      missing++;
+      continue;
+    }
+    spans.push({ ...span, id: entry.id });
+  }
+  applySpans(doc, spans);
+  return missing;
+}
+
+interface CharAt {
+  node: Text;
+  offset: number;
+}
+
+interface TextRun {
+  text: string;
+  at: CharAt[];
+}
+
+interface DocTextIndex {
+  collapsed: TextRun;
+  tight: TextRun;
+}
+
+interface MarkSpan {
+  map: CharAt[];
+  /** Character index into map. */
+  index: number;
+  /** Characters to cover. */
+  length: number;
+  id: number;
+}
+
+/** indexDocText snapshots the scope's visible text once, with a character to
+ *  node/offset map, in both the whitespace-collapsed and the whitespace-free
+ *  form the matcher compares against. */
+function indexDocText(doc: Document, scope: ParentNode): DocTextIndex {
   const walker = doc.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
   const raw: string[] = [];
-  const at: { node: Text; offset: number }[] = [];
+  const at: CharAt[] = [];
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     const t = n as Text;
     const parent = t.parentElement;
@@ -82,18 +154,29 @@ export function markTextInDoc(doc: Document, text: string, id: number, root?: Pa
       at.push({ node: t, offset: i });
     }
   }
+  return { collapsed: collapse(raw, at), tight: stripSpace(raw, at) };
+}
 
-  // Whitespace runs may differ between the selection and the reloaded DOM
-  // (markup, block boundaries): compare with runs collapsed to one space,
-  // then with no whitespace at all.
-  const collapsed = collapse(raw, at);
-  const exact = uniqueIndex(collapsed.text, needle);
-  if (exact >= 0) return markAt(doc, collapsed.at, exact, needle.length, id);
+/** findSpan locates a normalized needle exactly, then ignoring whitespace. */
+function findSpan(needle: string, index: DocTextIndex): Omit<MarkSpan, "id"> | null {
+  const exact = uniqueIndex(index.collapsed.text, needle);
+  if (exact >= 0) return { map: index.collapsed.at, index: exact, length: needle.length };
+  const tight = needle.replace(/ /g, "");
+  const loose = uniqueIndex(index.tight.text, tight);
+  if (loose >= 0) return { map: index.tight.at, index: loose, length: tight.length };
+  return null;
+}
 
-  const tight = stripSpace(raw, at);
-  const loose = uniqueIndex(tight.text, needle.replace(/ /g, ""));
-  if (loose >= 0) return markAt(doc, tight.at, loose, needle.replace(/ /g, "").length, id);
-  return false;
+/** applySpans wraps every span, later spans first so a split made for one
+ *  mark never invalidates the node offsets of a span before it. */
+function applySpans(doc: Document, spans: MarkSpan[]): void {
+  spans.sort((a, b) => {
+    const na = a.map[a.index]!.node;
+    const nb = b.map[b.index]!.node;
+    if (na === nb) return b.index - a.index;
+    return na.compareDocumentPosition(nb) & Node.DOCUMENT_POSITION_FOLLOWING ? 1 : -1;
+  });
+  for (const span of spans) markAt(doc, span.map, span.index, span.length, span.id);
 }
 
 /** collapse collapses whitespace runs to one space, keeping a character map. */

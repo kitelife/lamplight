@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -279,6 +280,9 @@ func stripControlArgs(args []string) []string {
 
 // scanLogoscode reads the CLI's JSONL output and forwards text deltas.
 func scanLogoscode(r io.Reader, send func(string) error) error {
+	batch := newDeltaBatcher(send)
+	defer batch.Close()
+
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
 	for scanner.Scan() {
@@ -295,7 +299,7 @@ func scanLogoscode(r io.Reader, send func(string) error) error {
 			// "text" events repeat the whole part (and the user's prompt);
 			// only the deltas keep the answer from being duplicated.
 			if ev.Delta != "" {
-				if err := send(ev.Delta); err != nil {
+				if err := batch.Add(ev.Delta); err != nil {
 					return err
 				}
 			}
@@ -310,13 +314,14 @@ func scanLogoscode(r io.Reader, send func(string) error) error {
 			if msg == "" {
 				msg = "logoscode 返回错误"
 			}
+			_ = batch.Close()
 			return errors.New(msg)
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("读取 logoscode 输出失败: %w", err)
 	}
-	return nil
+	return batch.Close()
 }
 
 // envWithout copies env, dropping the named variables.
@@ -427,6 +432,125 @@ func anthropicComplete(
 	return anthropicCompleteMessages(ctx, client, p, system, []Message{{Role: "user", Content: user}}, send)
 }
 
+// The page is woken by every value a Channel sends, so forwarding each token
+// as its own value costs an IPC round trip and a React render per token. A
+// batcher gathers deltas for a short window and sends them as one value,
+// which keeps the page smooth without making the answer feel delayed.
+const (
+	deltaBatchBytes    = 2 << 10
+	deltaBatchInterval = 50 * time.Millisecond
+)
+
+// deltaBatcher coalesces streamed text deltas into larger sends. Add appends
+// to the buffer and flushes at once once it grows past deltaBatchBytes; a
+// background ticker flushes whatever is pending every deltaBatchInterval.
+// Close flushes the rest, so the last words of an answer are never lost.
+type deltaBatcher struct {
+	send   func(string) error
+	sendMu sync.Mutex // keeps sends in order, one at a time
+
+	mu      sync.Mutex
+	pending strings.Builder
+	err     error
+
+	stop      chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func newDeltaBatcher(send func(string) error) *deltaBatcher {
+	b := &deltaBatcher{send: send, stop: make(chan struct{}), done: make(chan struct{})}
+	go b.loop()
+	return b
+}
+
+func (b *deltaBatcher) loop() {
+	ticker := time.NewTicker(deltaBatchInterval)
+	defer ticker.Stop()
+	defer close(b.done)
+	for {
+		select {
+		case <-b.stop:
+			_ = b.flush()
+			return
+		case <-ticker.C:
+			if err := b.flush(); err != nil {
+				b.mu.Lock()
+				if b.err == nil {
+					b.err = err
+				}
+				b.mu.Unlock()
+			}
+		}
+	}
+}
+
+// Add queues a delta, flushing early when the buffer is large enough.
+func (b *deltaBatcher) Add(delta string) error {
+	if delta == "" {
+		return nil
+	}
+	b.mu.Lock()
+	if b.err != nil {
+		err := b.err
+		b.mu.Unlock()
+		return err
+	}
+	b.pending.WriteString(delta)
+	size := b.pending.Len()
+	b.mu.Unlock()
+	if size >= deltaBatchBytes {
+		return b.flush()
+	}
+	return nil
+}
+
+func (b *deltaBatcher) flush() error {
+	b.sendMu.Lock()
+	defer b.sendMu.Unlock()
+
+	b.mu.Lock()
+	if b.err != nil {
+		err := b.err
+		b.mu.Unlock()
+		return err
+	}
+	if b.pending.Len() == 0 {
+		b.mu.Unlock()
+		return nil
+	}
+	text := b.pending.String()
+	b.pending.Reset()
+	b.mu.Unlock()
+
+	if err := b.send(text); err != nil {
+		b.mu.Lock()
+		if b.err == nil {
+			b.err = err
+		}
+		b.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// Close flushes the remaining buffer and waits for the ticker to stop. It is
+// safe to call more than once.
+func (b *deltaBatcher) Close() error {
+	b.closeOnce.Do(func() {
+		close(b.stop)
+		<-b.done
+		b.closeErr = b.flush()
+		if b.closeErr == nil {
+			b.mu.Lock()
+			b.closeErr = b.err
+			b.mu.Unlock()
+		}
+	})
+	return b.closeErr
+}
+
 // anthropicCompleteMessages posts one streaming Messages API request for a
 // whole conversation to p and hands every text delta to send. It returns on
 // the first error.
@@ -485,6 +609,9 @@ func anthropicCompleteMessages(
 		return fmt.Errorf("API 错误 (%s): %s", resp.Status, strings.TrimSpace(string(msg)))
 	}
 
+	batch := newDeltaBatcher(send)
+	defer batch.Close()
+
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
 	for scanner.Scan() {
@@ -497,14 +624,15 @@ func anthropicCompleteMessages(
 			switch ev.Type {
 			case "content_block_delta":
 				if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
-					if err := send(ev.Delta.Text); err != nil {
+					if err := batch.Add(ev.Delta.Text); err != nil {
 						return err // the page stopped listening
 					}
 				}
 			case "message_stop":
-				return nil
+				return batch.Close()
 			case "error":
 				if ev.Error != nil {
+					_ = batch.Close()
 					return errors.New(ev.Error.Message)
 				}
 			}
@@ -513,5 +641,5 @@ func anthropicCompleteMessages(
 	if err := scanner.Err(); err != nil && ctx.Err() == nil {
 		return fmt.Errorf("读取响应流失败: %w", err)
 	}
-	return nil
+	return batch.Close()
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { clampResultFontSize, fontFamilyCss } from "@/result-font";
 import { Button } from "@/registry/components/button/button";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
@@ -38,7 +38,7 @@ interface Props {
 }
 
 /** The right pane: one card per translation, answer or note. */
-export function ResultsPanel({
+export const ResultsPanel = memo(function ResultsPanel({
   results,
   expandByDefault,
   focus,
@@ -171,7 +171,8 @@ export function ResultsPanel({
             onActivate={onActivate}
             onOpenLink={onOpenLink}
             onUpdateNote={onUpdateNote}
-            onFollowup={r.kind !== "note" && onFollowup && !busy(r) ? (p) => onFollowup(r.id, p) : undefined}
+            onFollowup={onFollowup}
+            followupEnabled={r.kind !== "note" && !busy(r)}
           />
         ))}
       </div>
@@ -210,11 +211,11 @@ export function ResultsPanel({
       )}
     </div>
   );
-}
+});
 
 const KIND_LABEL: Record<ResultItem["kind"], string> = { translate: "翻译", ask: "问答", note: "标记" };
 
-function ResultCard({
+const ResultCard = memo(function ResultCard({
   result,
   index,
   defaultExpanded,
@@ -226,6 +227,7 @@ function ResultCard({
   onOpenLink,
   onFollowup,
   onUpdateNote,
+  followupEnabled,
 }: {
   result: ResultItem;
   index: number;
@@ -239,8 +241,10 @@ function ResultCard({
   onHover: (id: number | null) => void;
   onActivate: (id: number) => void;
   onOpenLink?: (url: string) => void;
-  /** Set on the last card of a session that may be continued. */
-  onFollowup?: (prompt: string) => void;
+  /** Continue this card's conversation; the id is this card's. */
+  onFollowup?: (resultId: number, prompt: string) => void;
+  /** Whether this card may be continued right now. */
+  followupEnabled: boolean;
   onUpdateNote?: (id: number, content: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -371,7 +375,12 @@ function ResultCard({
             ) : result.kind !== "note" ? (
               // A translation keeps the source's Markdown structure, so it
               // renders with the same rich styles as an answer.
-              <RichAnswer id={`card-${result.id}`} content={result.content} onOpenLink={onOpenLink} />
+              <RichAnswer
+                id={`card-${result.id}`}
+                content={result.content}
+                streaming={result.status === "streaming"}
+                onOpenLink={onOpenLink}
+              />
             ) : (
               <p className={styles.cardContent}>{result.content}</p>
             )}
@@ -388,7 +397,12 @@ function ResultCard({
                 {turn.status === "streaming" && !turn.content ? (
                   <Skeleton label="正在生成" lines={2} />
                 ) : (
-                  <RichAnswer id={`turn-${result.id}-${i}`} content={turn.content} onOpenLink={onOpenLink} />
+                  <RichAnswer
+                    id={`turn-${result.id}-${i}`}
+                    content={turn.content}
+                    streaming={turn.status === "streaming"}
+                    onOpenLink={onOpenLink}
+                  />
                 )}
                 {turn.status === "streaming" && turn.content && <span className={styles.caret} />}
                 {turn.status === "error" && <p className={styles.cardError}>{turn.error ?? "生成失败"}</p>}
@@ -396,11 +410,12 @@ function ResultCard({
             </div>
           ))}
           {onFollowup &&
+            followupEnabled &&
             (followupOpen ? (
               <FollowupBox
                 onSubmit={(prompt) => {
                   setFollowupOpen(false);
-                  onFollowup(prompt);
+                  onFollowup(result.id, prompt);
                 }}
                 onCancel={() => setFollowupOpen(false)}
               />
@@ -413,13 +428,54 @@ function ResultCard({
       )}
     </article>
   );
-}
+});
+
+/** How often a streaming answer is re-rendered as rich HTML. Rendering it
+ *  per delta made the cost of an answer grow with its own length; a few
+ *  refreshes a second keeps up with the eye and leaves the main thread to
+ *  scrolling. */
+const STREAM_RENDER_INTERVAL = 120;
 
 /** One rich answer block: an ask answer or a follow-up turn. */
-function RichAnswer({ id, content, onOpenLink }: { id: string; content: string; onOpenLink?: (url: string) => void }) {
-  // Markdown becomes HTML and is sanitized; the conversion reruns per delta
-  // of the stream, which cards this small take in stride.
-  const rich = useMemo(() => (content ? renderRich(content) : ""), [content]);
+function RichAnswer({
+  id,
+  content,
+  streaming,
+  onOpenLink,
+}: {
+  id: string;
+  content: string;
+  /** Whether the answer is still arriving. */
+  streaming?: boolean;
+  onOpenLink?: (url: string) => void;
+}) {
+  // The rich HTML lags a streaming answer by at most one interval; the final
+  // render catches up when the stream ends.
+  const latest = useRef(content);
+  latest.current = content;
+  const [rendered, setRendered] = useState(content);
+  useEffect(() => {
+    if (!streaming) {
+      setRendered(latest.current);
+      return;
+    }
+    let timer = 0;
+    let cancelled = false;
+    const tick = () => {
+      if (cancelled) return;
+      setRendered(latest.current);
+      timer = window.setTimeout(tick, STREAM_RENDER_INTERVAL);
+    };
+    timer = window.setTimeout(tick, STREAM_RENDER_INTERVAL);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [streaming]);
+  useEffect(() => {
+    if (!streaming) setRendered(content);
+  }, [content, streaming]);
+  const rich = useMemo(() => (rendered ? renderRich(rendered) : ""), [rendered]);
 
   // Code blocks light up once the stream settles: a delta rerender
   // replaces the DOM under this div, so Prism runs after the text stops

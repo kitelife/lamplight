@@ -9,7 +9,7 @@ import { DocMenu } from "@/doc-menu";
 import { DocToc } from "@/doc-toc";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
 import {
-  markTextInDoc,
+  markTextsInDoc,
   readSelection,
   setActiveMark,
   scrollMarkToView,
@@ -52,13 +52,6 @@ interface Props {
   /** Open a link that lives outside the document, such as a URL entry in
    *  its outline. */
   onOpenExternal: (url: string) => void;
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes;
 }
 
 type PdfOutlineNode = Awaited<ReturnType<PDFDocumentProxy["getOutline"]>>[number];
@@ -176,6 +169,13 @@ export function PdfView({
   const [paneWidth, setPaneWidth] = useState(0);
   const pdfRef = useRef(pdf);
   pdfRef.current = pdf;
+  /** The zoom the pages are laid out at. Rapid wheel/pinch changes settle
+   *  before every page is torn down and redrawn. */
+  const [renderZoom, setRenderZoom] = useState(zoom);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setRenderZoom(zoom), 150);
+    return () => window.clearTimeout(timer);
+  }, [zoom]);
 
   const checkSelection = useCallback(() => {
     const pane = paneRef.current;
@@ -190,12 +190,13 @@ export function PdfView({
     const pane = paneRef.current;
     if (!pane) return;
     const doc = pane.ownerDocument;
-    for (const r of tab.results) {
-      if (r.scope === "document") continue;
-      if (!pane.querySelector(`mark.lp-mark[data-lp-id="${r.id}"]`)) {
-        markTextInDoc(doc, r.sourceText, r.id, pane);
-      }
-    }
+    markTextsInDoc(
+      doc,
+      tab.results
+        .filter((r) => r.scope !== "document")
+        .map((r) => ({ text: r.sourceText, id: r.id })),
+      pane,
+    );
   }, [tab.results]);
   const markRestoredRef = useRef(markRestored);
   markRestoredRef.current = markRestored;
@@ -209,7 +210,7 @@ export function PdfView({
     setError("");
     setTextInfo("unknown");
     const task = pdfjs.getDocument({
-      data: base64ToBytes(tab.pdf.data),
+      url: tab.pdf.url,
       cMapUrl: `${PDFJS_DATA}cmaps/`,
       cMapPacked: true,
       standardFontDataUrl: `${PDFJS_DATA}standard_fonts/`,
@@ -223,7 +224,7 @@ export function PdfView({
       alive = false;
       task.destroy();
     };
-  }, [tab.pdf?.path, tab.pdf?.data]);
+  }, [tab.pdf?.path, tab.pdf?.url]);
 
   // Load the document outline once per PDF. A book without one keeps the
   // toolbar and its toggle out of the way.
@@ -275,30 +276,83 @@ export function PdfView({
   }, []);
 
   // Build the page placeholders and render them as they come into view.
+  // Pages outside the release margin drop their canvases again, so a long
+  // document costs a viewport of pixels rather than one canvas per page.
   useEffect(() => {
     const pane = paneRef.current;
     if (!pdf || !pane || paneWidth <= 0) return;
 
     const baseScale = Math.min(1.6, Math.max(0.6, (paneWidth - 48) / 612));
-    const scale = Math.min(4, Math.max(0.25, baseScale * zoom));
+    const scale = Math.min(4, Math.max(0.25, baseScale * renderZoom));
     const dpr = window.devicePixelRatio || 1;
     let cancelled = false;
-    const io = new IntersectionObserver(
+    let token = 0;
+    const rendered = new Set<number>();
+    const rendering = new Set<number>();
+    /** Pages the render margin currently covers, so a page that scrolls
+     *  away mid-render is not inserted only to linger offscreen. */
+    const wanted = new Set<number>();
+
+    const renderInto = async (div: HTMLElement, num: number) => {
+      if (rendered.has(num) || rendering.has(num)) return;
+      rendering.add(num);
+      const mine = String(++token);
+      div.dataset.lpRenderToken = mine;
+      try {
+        const built = await buildPage(pdf, num, scale, dpr, (dest, url) =>
+          followLinkRef.current(dest, url),
+        );
+        if (cancelled || !built || div.dataset.lpRenderToken !== mine || !div.isConnected) return;
+        if (!wanted.has(num)) return;
+        div.replaceChildren(built.node);
+        div.dataset.lpRendered = "1";
+        rendered.add(num);
+        if (built.textCount > 0) setTextInfo("some");
+        else setTextInfo((prev) => (prev === "some" ? prev : "none"));
+        markRestoredRef.current();
+      } catch (err) {
+        if (!cancelled) console.error("pdf page:", err);
+      } finally {
+        rendering.delete(num);
+      }
+    };
+
+    const release = (div: HTMLElement, num: number) => {
+      wanted.delete(num);
+      if (!rendered.has(num)) return;
+      rendered.delete(num);
+      div.dataset.lpRenderToken = "";
+      delete div.dataset.lpRendered;
+      div.replaceChildren();
+    };
+
+    const renderIO = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          io.unobserve(entry.target);
-          const num = Number((entry.target as HTMLElement).dataset.page);
-          void renderPage(pdf, entry.target as HTMLElement, num, scale, dpr, (dest, url) =>
-            followLinkRef.current(dest, url),
-          ).then((spans) => {
-            if (spans > 0) setTextInfo("some");
-            else setTextInfo((prev) => (prev === "some" ? prev : "none"));
-            markRestoredRef.current();
-          });
+          const div = entry.target as HTMLElement;
+          const num = Number(div.dataset.page);
+          if (!entry.isIntersecting) {
+            wanted.delete(num);
+            continue;
+          }
+          wanted.add(num);
+          void renderInto(div, num);
         }
       },
       { root: pane, rootMargin: "800px 0px" },
+    );
+
+    // A wider margin: a page is released only once it is well out of sight,
+    // so scrolling back a little does not repaint it.
+    const releaseIO = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) continue;
+          const div = entry.target as HTMLElement;
+          release(div, Number(div.dataset.page));
+        }
+      },
+      { root: pane, rootMargin: "2400px 0px" },
     );
 
     (async () => {
@@ -314,7 +368,8 @@ export function PdfView({
         div.dataset.page = String(num);
         div.dataset.lpPdfPage = "";
         pane.appendChild(div);
-        io.observe(div);
+        renderIO.observe(div);
+        releaseIO.observe(div);
       }
       if (!cancelled && scrollRatio.current > 0) {
         pane.scrollTop = scrollRatio.current * pane.scrollHeight;
@@ -323,11 +378,12 @@ export function PdfView({
 
     return () => {
       cancelled = true;
-      io.disconnect();
+      renderIO.disconnect();
+      releaseIO.disconnect();
       scrollRatio.current = pane.scrollHeight > 0 ? pane.scrollTop / pane.scrollHeight : 0;
       pane.replaceChildren();
     };
-  }, [pdf, paneWidth, zoom]);
+  }, [pdf, paneWidth, renderZoom]);
 
   // Trackpad pinch: a ctrl+wheel, or Safari's gesture events. Native
   // listeners keep normal scrolling and text selection untouched.
@@ -550,34 +606,44 @@ export function PdfView({
   );
 }
 
-async function renderPage(
+/** Render one page into a detached element so the pane only ever receives a
+ *  finished page, never a half-painted canvas. `textCount` reports how many
+ *  spans the text layer produced, which tells the caller whether the PDF is
+ *  selectable at all. */
+async function buildPage(
   pdf: PDFDocumentProxy,
-  div: HTMLElement,
   num: number,
   scale: number,
   dpr: number,
   onLink: (dest: PdfOutlineNode["dest"], url: string | null) => void,
-): Promise<number> {
+): Promise<{ node: HTMLElement; textCount: number } | null> {
   const page = await pdf.getPage(num);
   const viewport = page.getViewport({ scale });
+
+  const node = document.createElement("div");
+  node.className = styles.pdfPageContent ?? "pdfPageContent";
+  node.style.position = "relative";
+  node.style.width = `${Math.floor(viewport.width)}px`;
+  node.style.height = `${Math.floor(viewport.height)}px`;
 
   const canvas = document.createElement("canvas");
   canvas.width = Math.floor(viewport.width * dpr);
   canvas.height = Math.floor(viewport.height * dpr);
   canvas.style.width = `${Math.floor(viewport.width)}px`;
   canvas.style.height = `${Math.floor(viewport.height)}px`;
+  canvas.style.display = "block";
   await page.render({
     canvas,
     canvasContext: canvas.getContext("2d")!,
     viewport,
     transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
   }).promise;
-  div.appendChild(canvas);
+  node.appendChild(canvas);
 
   const textLayer = document.createElement("div");
   textLayer.className = `textLayer ${styles.pdfText ?? "pdfText"}`;
   textLayer.style.setProperty("--total-scale-factor", String(scale));
-  div.appendChild(textLayer);
+  node.appendChild(textLayer);
   await new pdfjs.TextLayer({
     textContentSource: page.streamTextContent(),
     container: textLayer,
@@ -621,28 +687,39 @@ async function renderPage(
       });
       linkLayer.appendChild(link);
     }
-    if (linkLayer.childElementCount > 0) div.appendChild(linkLayer);
+    if (linkLayer.childElementCount > 0) node.appendChild(linkLayer);
   } catch (err) {
     console.error("pdf links:", err);
   }
 
-  return textLayer.childElementCount;
+  return { node, textCount: textLayer.childElementCount };
 }
 
-/** pdfText joins the text of every page, up to the document text limit. */
+/** pdfText joins the text of every page, up to the document text limit.
+ *  Pages are fetched a few at a time so a long book does not pay a serial
+ *  round-trip per page, while still stopping as soon as the cap is met. */
 async function pdfText(pdf: PDFDocumentProxy): Promise<string> {
-  const pages: string[] = [];
+  const pages: string[] = new Array(pdf.numPages);
   let total = 0;
-  for (let num = 1; num <= pdf.numPages && total < DOC_TEXT_LIMIT; num++) {
-    const page = await pdf.getPage(num);
-    const content = await page.getTextContent();
-    let line = "";
-    for (const item of content.items) {
-      if (!("str" in item)) continue;
-      line += item.str + (item.hasEOL ? "\n" : " ");
+  let next = 1;
+  const CONCURRENCY = 4;
+
+  const worker = async (): Promise<void> => {
+    while (total < DOC_TEXT_LIMIT) {
+      const num = next++;
+      if (num > pdf.numPages) return;
+      const page = await pdf.getPage(num);
+      const content = await page.getTextContent();
+      let line = "";
+      for (const item of content.items) {
+        if (!("str" in item)) continue;
+        line += item.str + (item.hasEOL ? "\n" : " ");
+      }
+      pages[num - 1] = line;
+      total += line.length;
     }
-    pages.push(line);
-    total += line.length;
-  }
-  return normalizeDocText(pages.join("\n\n"));
+  };
+
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  return normalizeDocText(pages.filter((p) => p !== undefined).join("\n\n"));
 }

@@ -27,6 +27,10 @@ type localAssets struct {
 	mu    sync.Mutex
 	base  string
 	roots map[string]localRoot
+	// files are single files (a PDF, say) served under their own prefix, so
+	// a reader can hand pdf.js a URL and let it fetch ranges lazily instead
+	// of carrying the whole document across the bridge.
+	files map[string]string
 }
 
 // localRoot is one directory served under a prefix.
@@ -36,7 +40,7 @@ type localRoot struct {
 }
 
 func newLocalAssets() *localAssets {
-	return &localAssets{roots: map[string]localRoot{}}
+	return &localAssets{roots: map[string]localRoot{}, files: map[string]string{}}
 }
 
 // register serves dir under a new prefix and returns the URL of name in it.
@@ -56,6 +60,30 @@ func (l *localAssets) register(dir, name string) (string, error) {
 		return "", err
 	}
 	l.roots[prefix] = localRoot{dir: dir, fs: http.FileServer(http.Dir(dir))}
+	return l.base + "/" + prefix + "/" + url.PathEscape(name), nil
+}
+
+// registerFile serves one file under a new prefix and returns its URL. The
+// file's directory is not listed: only the named file is reachable, and its
+// prefix is unguessable. Range requests work, so a PDF reader can fetch it
+// page by page.
+func (l *localAssets) registerFile(path string) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.files == nil {
+		l.files = map[string]string{}
+	}
+	if l.base == "" {
+		if err := l.start(); err != nil {
+			return "", err
+		}
+	}
+	prefix, err := newPrefix()
+	if err != nil {
+		return "", err
+	}
+	name := filepath.Base(path)
+	l.files[prefix] = path
 	return l.base + "/" + prefix + "/" + url.PathEscape(name), nil
 }
 
@@ -88,8 +116,18 @@ func (l *localAssets) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.mu.Lock()
+	file, isFile := l.files[prefix]
 	root, found := l.roots[prefix]
 	l.mu.Unlock()
+	if isFile {
+		// Only the registered file is reachable, by its own name.
+		if rel != filepath.Base(file) {
+			http.NotFound(w, r)
+			return
+		}
+		serveLocalFile(w, r, file)
+		return
+	}
 	if !found {
 		http.NotFound(w, r)
 		return
@@ -112,6 +150,38 @@ func (l *localAssets) serve(w http.ResponseWriter, r *http.Request) {
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = cleaned
 	root.fs.ServeHTTP(w, r2)
+}
+
+// serveLocalFile answers one registered file. http.ServeContent handles
+// Range, content type and conditional requests, so a PDF reader can stream
+// it. The reader is wrapped so net/http does not take the sendfile path: a
+// sandbox that restricts sendfile would otherwise cut the response short,
+// while the buffered copy still streams page by page.
+func serveLocalFile(w http.ResponseWriter, r *http.Request, path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, info.Name(), info.ModTime(), bufferedFile{f})
+}
+
+// bufferedFile hides *os.File's concrete type from net/http, keeping the
+// response on the portable read/copy path.
+type bufferedFile struct{ f *os.File }
+
+func (b bufferedFile) Read(p []byte) (int, error) { return b.f.Read(p) }
+
+func (b bufferedFile) Seek(offset int64, whence int) (int64, error) {
+	return b.f.Seek(offset, whence)
 }
 
 // resolve maps a URL this server hands out back to the file it stands for,

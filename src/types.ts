@@ -41,8 +41,9 @@ export interface ResultItem {
 export interface PdfDoc {
   path: string;
   name: string;
-  /** Base64-encoded bytes, from Docs.readPDF. */
-  data: string;
+  /** Loopback URL the PDF is served from, so pdf.js fetches it lazily and
+   *  the document never crosses the Go/JS bridge as one large string. */
+  url: string;
 }
 
 /** One reader tab. */

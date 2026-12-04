@@ -140,3 +140,45 @@ func TestFetchRejectsChallengePageFromRenderer(t *testing.T) {
 		t.Fatalf("renderer calls = %d, want 2", render.calls)
 	}
 }
+
+func TestFetchCachesPages(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, "<html><head><title>缓存</title></head><body><p>Article</p></body></html>")
+	}))
+	t.Cleanup(server.Close)
+
+	docs := newDocs(nil)
+	first, err := docs.Fetch(context.Background(), server.URL+"/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := docs.Fetch(context.Background(), server.URL+"/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits != 1 {
+		t.Fatalf("server hits = %d, want 1 (second fetch should be cached)", hits)
+	}
+	if second.Title != first.Title || second.HTML != first.HTML {
+		t.Fatal("cached document differs from the fetched one")
+	}
+}
+
+func TestHtmlTitle(t *testing.T) {
+	cases := []struct {
+		body string
+		want string
+	}{
+		{`<html><head><TITLE>Hello</TITLE></head></html>`, "Hello"},
+		{`<html><head><title  lang="zh">  标题  </title></head></html>`, "标题"},
+		{`<html><body>no title</body></html>`, ""},
+	}
+	for _, c := range cases {
+		if got := htmlTitle([]byte(c.body)); got != c.want {
+			t.Errorf("htmlTitle(%q) = %q, want %q", c.body, got, c.want)
+		}
+	}
+}

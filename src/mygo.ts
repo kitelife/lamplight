@@ -204,7 +204,13 @@ export const Docs = {
   readMarkdown(path: string): Promise<FetchedDoc> {
     return call("Docs.ReadMarkdown", path);
   },
-  /** ReadPDF returns the bytes of a PDF file the user picked with OpenDocument. */
+  /**
+   * ReadPDF returns a loopback URL for a PDF file the user picked with
+   * OpenDocument. Serving the file rather than carrying its bytes over the
+   * bridge lets pdf.js fetch and release pages lazily; the reader also no
+   * longer holds two extra copies of the document (Go bytes and a base64
+   * string).
+   */
   readPDF(path: string): Promise<string> {
     return call("Docs.ReadPDF", path);
   },

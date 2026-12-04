@@ -124,3 +124,53 @@ func getBody(t *testing.T, url string) string {
 	}
 	return string(body)
 }
+
+func TestLocalAssetsServesRegisteredFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "book.pdf")
+	body := "%PDF-1.4\n" + strings.Repeat("x", 4096)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	assets := newLocalAssets()
+	fileURL, err := assets.registerFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(fileURL, "http://127.0.0.1:") {
+		t.Fatalf("file URL = %q, want a loopback URL", fileURL)
+	}
+	if got := getBody(t, fileURL); got != body {
+		t.Fatalf("file body = %q", got)
+	}
+
+	// Range requests are what let pdf.js stream a large document.
+	req, err := http.NewRequest(http.MethodGet, fileURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", "bytes=0-7")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent {
+		t.Fatalf("range request = HTTP %d, want 206", resp.StatusCode)
+	}
+
+	// Other files in the same directory are not reachable through this prefix.
+	sibling := strings.TrimSuffix(fileURL, "book.pdf") + "secret.txt"
+	other, err := http.Get(sibling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Body.Close()
+	if other.StatusCode != http.StatusNotFound {
+		t.Fatalf("sibling request = HTTP %d, want 404", other.StatusCode)
+	}
+}

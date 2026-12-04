@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -64,10 +66,87 @@ type Docs struct {
 	// application's user data directory. Tests point it at a temp dir.
 	cacheDir string
 	cacheMu  sync.Mutex
+
+	// pages caches recently fetched pages in memory, so reopening a link —
+	// a common movement between cards and tabs — does not re-fetch and
+	// re-render the whole page.
+	pagesMu   sync.Mutex
+	pages     map[string]pageCacheEntry
+	pagesSize int
 }
+
+type pageCacheEntry struct {
+	doc FetchedDoc
+	at  time.Time
+}
+
+const (
+	pageCacheTTL     = 10 * time.Minute
+	pageCacheEntries = 32
+	pageCacheBytes   = 64 << 20
+)
 
 func newDocs(settings *Settings) *Docs {
 	return &Docs{settings: settings, render: &Renderer{}, local: newLocalAssets()}
+}
+
+// cachedPage returns a recent fetch of url, if one is still fresh.
+func (d *Docs) cachedPage(url string) (FetchedDoc, bool) {
+	d.pagesMu.Lock()
+	defer d.pagesMu.Unlock()
+	entry, ok := d.pages[url]
+	if !ok {
+		return FetchedDoc{}, false
+	}
+	if time.Since(entry.at) > pageCacheTTL {
+		delete(d.pages, url)
+		d.pagesSize -= len(entry.doc.HTML)
+		return FetchedDoc{}, false
+	}
+	return entry.doc, true
+}
+
+// rememberPage caches a fetched page. Local files are left out: they are
+// cheap to read and may change under the reader's feet.
+func (d *Docs) rememberPage(url string, doc FetchedDoc) {
+	if doc.LocalPath != "" {
+		return
+	}
+	size := len(doc.HTML)
+	if size > pageCacheBytes/2 {
+		return
+	}
+	d.pagesMu.Lock()
+	defer d.pagesMu.Unlock()
+	if d.pages == nil {
+		d.pages = make(map[string]pageCacheEntry)
+	}
+	if old, ok := d.pages[url]; ok {
+		d.pagesSize -= len(old.doc.HTML)
+	}
+	d.pages[url] = pageCacheEntry{doc: doc, at: time.Now()}
+	d.pagesSize += size
+	for len(d.pages) > pageCacheEntries || d.pagesSize > pageCacheBytes {
+		if !d.evictOldestPageLocked() {
+			break
+		}
+	}
+}
+
+func (d *Docs) evictOldestPageLocked() bool {
+	var oldestKey string
+	var oldest time.Time
+	for key, entry := range d.pages {
+		if oldestKey == "" || entry.at.Before(oldest) {
+			oldestKey, oldest = key, entry.at
+		}
+	}
+	if oldestKey == "" {
+		return false
+	}
+	d.pagesSize -= len(d.pages[oldestKey].doc.HTML)
+	delete(d.pages, oldestKey)
+	return true
 }
 
 // httpClient returns a client that follows the page proxy setting, rebuilt
@@ -115,6 +194,10 @@ func (d *Docs) Fetch(ctx context.Context, rawURL string) (FetchedDoc, error) {
 		return FetchedDoc{}, errors.New("请输入合法的 http(s) URL")
 	}
 
+	if doc, ok := d.cachedPage(u.String()); ok {
+		return doc, nil
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return FetchedDoc{}, err
@@ -141,6 +224,7 @@ func (d *Docs) Fetch(ctx context.Context, rawURL string) (FetchedDoc, error) {
 			if isCloudflareChallenge(resp.StatusCode, resp.Header, challengeBody) {
 				doc, err := d.renderCloudflare(ctx, resp.Request.URL.String())
 				if err == nil {
+					d.rememberPage(u.String(), doc)
 					return doc, nil
 				}
 				log.Printf("lamplight: cloudflare challenge on %s: %v", resp.Request.URL, err)
@@ -191,6 +275,7 @@ func (d *Docs) Fetch(ctx context.Context, rawURL string) (FetchedDoc, error) {
 	if format == formatMarkdown {
 		doc.Title = ""
 		doc.SourceHash = sourceHash(body)
+		d.rememberPage(u.String(), doc)
 		return doc, nil
 	}
 
@@ -200,10 +285,12 @@ func (d *Docs) Fetch(ctx context.Context, rawURL string) (FetchedDoc, error) {
 		rendered, err := d.render.Render(ctx, doc.URL)
 		if err == nil {
 			rendered.LocalPath = doc.LocalPath
+			d.rememberPage(u.String(), rendered)
 			return rendered, nil
 		}
 		log.Printf("lamplight: rendering %s: %v", doc.URL, err)
 	}
+	d.rememberPage(u.String(), doc)
 	return doc, nil
 }
 
@@ -286,8 +373,35 @@ func htmlTitle(body []byte) string {
 	return title
 }
 
+// indexOfFold reports the first index of s in b, comparing ASCII letters
+// case-insensitively. Both sides are markup, so no Unicode folding is
+// needed, and the document is scanned in place instead of lowercasing a
+// whole copy of the body.
 func indexOfFold(b []byte, s string) int {
-	return strings.Index(strings.ToLower(string(b)), strings.ToLower(s))
+	if s == "" {
+		return 0
+	}
+	n := len(s)
+	for i := 0; i+n <= len(b); i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			if lowerASCII(b[i+j]) != lowerASCII(s[j]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
+}
+
+func lowerASCII(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
 }
 
 // OpenDocument asks the user for a readable document and returns its path,
@@ -312,17 +426,31 @@ func (d *Docs) OpenDocument(ctx context.Context) (string, error) {
 	return paths[0], nil
 }
 
-// ReadPDF returns the bytes of a PDF file the user picked with OpenDocument.
-func (d *Docs) ReadPDF(ctx context.Context, path string) ([]byte, error) {
-	if !strings.HasPrefix(path, "/") {
-		return nil, errors.New("非法路径")
+// ReadPDF returns a loopback URL for a PDF file the user picked with
+// OpenDocument. Serving the file rather than carrying its bytes over the
+// bridge lets pdf.js fetch and release pages lazily; the reader also no
+// longer holds two extra copies of the document (Go bytes and a base64
+// string).
+func (d *Docs) ReadPDF(ctx context.Context, path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", errors.New("非法路径")
 	}
 	if !strings.HasSuffix(strings.ToLower(path), ".pdf") {
-		return nil, errors.New("仅支持 PDF 文件")
+		return "", errors.New("仅支持 PDF 文件")
 	}
-	data, err := readFileLimited(path, 256<<20)
+	info, err := os.Stat(path)
 	if err != nil {
-		return nil, fmt.Errorf("读取 PDF 失败: %w", err)
+		return "", fmt.Errorf("读取 PDF 失败: %w", err)
 	}
-	return data, nil
+	if info.IsDir() {
+		return "", errors.New("仅支持 PDF 文件")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	pageURL, err := d.local.registerFile(path)
+	if err != nil {
+		return "", err
+	}
+	return pageURL, nil
 }

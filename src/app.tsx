@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, BookMarked, History, PanelLeftClose, PanelLeftOpen, Search, Tag } from "lucide-react";
 import { Channel, isMyGo, onFileDrop } from "mygo-runtime";
 import { Docs, LLM, Settings, Shell, events, type Config, type Message } from "@/mygo";
@@ -27,6 +27,7 @@ import {
   recentFromFavorite,
   recentKey,
   normalizeTags,
+  capRecent,
   RECENT_HOME_LIMIT,
   type FavoriteDoc,
   type RecentDoc,
@@ -36,8 +37,6 @@ import { paragraphAround } from "@/paragraph";
 import { selectionMarkup } from "@/doc-markup";
 import { HtmlView } from "@/html-view";
 import { ResultsPanel } from "@/results-panel";
-import { SettingsDialog } from "@/settings-dialog";
-import { FavoriteTagsDialog } from "@/favorite-tags-dialog";
 import { DEFAULT_RESULT_FONT_SIZE } from "@/result-font";
 import { DEFAULT_DOC_WIDTH, clampDocWidth } from "@/doc-width";
 import { DEFAULT_DOC_FONT_SIZE, clampDocFontSize } from "@/doc-font";
@@ -54,6 +53,15 @@ import usageGuide from "../USAGE.md?raw";
  *  stays out of the startup path — and off old WebKits that never open a
  *  PDF at all. */
 const PdfView = lazy(() => import("./pdf-view").then((m) => ({ default: m.PdfView })));
+
+/** Settings and the tag editor are opened now and then, not at startup;
+ *  their chunks load on first use. */
+const SettingsDialog = lazy(() =>
+  import("@/settings-dialog").then((m) => ({ default: m.SettingsDialog })),
+);
+const FavoriteTagsDialog = lazy(() =>
+  import("@/favorite-tags-dialog").then((m) => ({ default: m.FavoriteTagsDialog })),
+);
 
 /** In the app the services are the bound Go methods; in a plain browser they
  *  are the dev mocks, so the whole flow can be tested without MyGo. */
@@ -243,6 +251,18 @@ export default function App() {
   const [favorites, setFavorites] = useState<FavoriteDoc[]>([]);
   /** The tag editor: open while the reader labels one collected document. */
   const [tagEditor, setTagEditor] = useState<TagEditorState | null>(null);
+  /** The dialogs load with their first opening, then stay mounted so their
+   *  closing animation still plays. Keeps a rarely opened, heavy dialog out
+   *  of the startup bundle. */
+  const [dialogsWanted, setDialogsWanted] = useState({ settings: false, tags: false });
+  useEffect(() => {
+    if (!settingsOpen) return;
+    setDialogsWanted((d) => (d.settings ? d : { ...d, settings: true }));
+  }, [settingsOpen]);
+  useEffect(() => {
+    if (!tagEditor) return;
+    setDialogsWanted((d) => (d.tags ? d : { ...d, tags: true }));
+  }, [tagEditor]);
   /** The latest tabs, for callbacks that read state outside render. */
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
@@ -480,10 +500,10 @@ export default function App() {
       patchTab(tabId, { kind: "pdf", reader: false, loading: true, loadError: "" });
       patchTitle(tabId, baseName(path));
       try {
-        const data = await docsReadPDF(path);
+        const pdfUrl = await docsReadPDF(path);
         patchTab(tabId, {
           kind: "pdf",
-          pdf: { path, name: baseName(path), data },
+          pdf: { path, name: baseName(path), url: pdfUrl },
           url: path,
           loading: false,
         });
@@ -681,6 +701,8 @@ export default function App() {
   // the documents themselves reload from their URL or path.
   useEffect(() => {
     let cancelled = false;
+    const timers: number[] = [];
+    let idleHandle: number | null = null;
     void loadSession().then((saved) => {
       if (cancelled) return;
       if (!saved || saved.tabs.length === 0) {
@@ -707,16 +729,42 @@ export default function App() {
       resultSeq = Math.max(resultSeq, ...restored.flatMap((t) => t.results.map((r) => r.id + 1)));
       hydrated.current = true;
       setTabs(restored);
-      const active = restored[Math.min(saved.active, restored.length - 1)] ?? restored[0]!;
+      const activeIndex = Math.min(saved.active, restored.length - 1);
+      const active = restored[activeIndex] ?? restored[0]!;
       setActiveId(active.id);
       setRecent(saved.recent);
       setFavorites(saved.favorites);
-      restored.forEach((tab, i) => {
+
+      const loadOne = (i: number) => {
+        const tab = restored[i]!;
         const st = saved.tabs[i]!;
         if (st.kind === "pdf") void loadPdf(tab.id, st.url, true);
         else if (st.source === "file") void loadLocalPath(tab.id, st.url, true);
         else loadUrl(tab.id, st.url, true);
-      });
+      };
+
+      // The active document loads at once so the first screen is ready; the
+      // rest queue in the background, one at a time, after the first paint.
+      // Otherwise a many-tab restore fires every fetch, render and PDF
+      // decode at once and the reader waits on all of them.
+      loadOne(activeIndex);
+      const queue = restored.map((_, i) => i).filter((i) => i !== activeIndex);
+      const pump = () => {
+        if (cancelled) return;
+        const i = queue.shift();
+        if (i === undefined) return;
+        loadOne(i);
+        timers.push(window.setTimeout(pump, 250));
+      };
+      const startBackground = () => {
+        idleHandle = null;
+        pump();
+      };
+      if (typeof window.requestIdleCallback === "function") {
+        idleHandle = window.requestIdleCallback(startBackground, { timeout: 1500 });
+      } else {
+        timers.push(window.setTimeout(startBackground, 300));
+      }
     }).catch((err) => {
       // Saving from an unrestored state is better than never saving.
       console.error("session restore:", err);
@@ -724,6 +772,8 @@ export default function App() {
     });
     return () => {
       cancelled = true;
+      timers.forEach((t) => window.clearTimeout(t));
+      if (idleHandle !== null) window.cancelIdleCallback(idleHandle);
     };
   }, [loadLocalPath, loadPdf, loadUrl]);
 
@@ -733,7 +783,7 @@ export default function App() {
     if (tab.kind === "start" || !tab.url || isGuideUrl(tab.url)) return;
     setRecent((list) => {
       const entry = recentFromTab(tab);
-      const next = [entry, ...list.filter((e) => recentKey(e) !== recentKey(entry))];
+      const next = capRecent([entry, ...list.filter((e) => recentKey(e) !== recentKey(entry))]);
       recentRef.current = next;
       return next;
     });
@@ -889,6 +939,7 @@ export default function App() {
       if (hydrated.current) {
         saveSession(
           sessionFrom(tabsRef.current, activeIdRef.current, recentRef.current, favoritesRef.current),
+          true,
         );
       }
     };
@@ -947,11 +998,38 @@ export default function App() {
           ),
         );
 
+      // The Go service already batches deltas, but a burst can still arrive
+      // between frames. Accumulate here and paint at most once per frame, so
+      // a fast stream does not run a React render per token.
+      let pending = "";
+      let frame = 0;
+      const flush = () => {
+        if (frame) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+        }
+        if (!pending) return;
+        const text = pending;
+        pending = "";
+        patch({ append: text });
+      };
+      const onDelta = (delta: string) => {
+        pending += delta;
+        if (frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (!pending) return;
+          const text = pending;
+          pending = "";
+          patch({ append: text });
+        });
+      };
+
       let done: Promise<void>;
       try {
         diag("llm", { kind, id, return_turn: turnIndex ?? null, provider: engineName });
         console.info("[lamplight] llm start:", kind, { id, turn: turnIndex ?? null, provider: engineName });
-        done = start((delta) => patch({ append: delta }));
+        done = start(onDelta);
       } catch (err) {
         diag("llm-start-failed", { msg: String(err) });
         console.error("[lamplight] llm start failed:", err);
@@ -959,10 +1037,12 @@ export default function App() {
       }
       done.then(
         () => {
+          flush();
           diag("done", { kind, id, return_turn: turnIndex ?? null });
           patch({ status: "done" });
         },
         (err: unknown) => {
+          flush();
           diag("llm-failed", { kind, id, return_turn: turnIndex ?? null, msg: err instanceof Error ? err.message : String(err) });
           console.error("[lamplight] llm failed:", err);
           patch({ status: "error", error: err instanceof Error ? err.message : String(err) });
@@ -980,6 +1060,13 @@ export default function App() {
     setFocusedResult({ id, ts: Date.now() });
   }, []);
   const clearFocusedResult = useCallback(() => setFocusedResult(null), []);
+
+  /** A card's mark was clicked: highlight it and scroll its card into view.
+   *  Stable, so a memoized TabContent is not re-rendered by a new closure. */
+  const activateResult = useCallback((id: number) => {
+    setActiveResult(id);
+    setScrollTo({ id, ts: Date.now() });
+  }, []);
 
   /** A selection action: anchor the source with marks, then stream the answer
    *  (or, for a note, save the reader's remark without calling the model). */
@@ -1334,9 +1421,9 @@ export default function App() {
               key={tab.id}
               tab={tab}
               visible={tab.id === activeId}
-              activeResult={activeResult}
-              scrollTo={scrollTo}
-              focusedResult={focusedResult}
+              activeResult={tab.id === activeId ? activeResult : null}
+              scrollTo={tab.id === activeId ? scrollTo : null}
+              focusedResult={tab.id === activeId ? focusedResult : null}
               expandResults={config?.expandResults === true}
               resultFont={config?.resultFont ?? ""}
               resultFontFallback={config?.resultFontFallback ?? ""}
@@ -1350,8 +1437,8 @@ export default function App() {
               codeTheme={config?.codeTheme || "soft"}
               markStyle={config?.markStyle ?? "block"}
               markColor={config?.markColor ?? ""}
-              removedResult={removedResult}
-              clearedResults={clearedResults}
+              removedResult={tab.id === activeId ? removedResult : null}
+              clearedResults={tab.id === activeId ? clearedResults : null}
               onPatch={patchTab}
               onOpenFile={openDocument}
               recent={recent}
@@ -1365,10 +1452,7 @@ export default function App() {
               onClearResults={clearResults}
               onUpdateNote={updateNote}
               onHoverResult={setActiveResult}
-              onActivateResult={(id) => {
-                setActiveResult(id);
-                setScrollTo({ id, ts: Date.now() });
-              }}
+              onActivateResult={activateResult}
               onFocusResult={focusResult}
               onFocusHandled={clearFocusedResult}
             />
@@ -1406,18 +1490,31 @@ export default function App() {
         {sidebarOpen ? <PanelLeftClose size={15} strokeWidth={1.8} /> : <PanelLeftOpen size={16} strokeWidth={1.8} />}
       </button>
 
-      <SettingsDialog open={settingsOpen} config={config} onClose={() => setSettingsOpen(false)} onSave={saveConfig} />
-      <FavoriteTagsDialog
-        key={tagEditor?.key ?? "closed"}
-        open={tagEditor !== null}
-        mode={tagEditor?.mode ?? "collect"}
-        title={tagEditor?.title ?? ""}
-        url={tagEditor?.url ?? ""}
-        tags={tagEditor?.tags ?? []}
-        suggestions={favoriteTagSuggestions}
-        onSave={saveFavoriteTags}
-        onClose={() => setTagEditor(null)}
-      />
+      {dialogsWanted.settings && (
+        <Suspense fallback={null}>
+          <SettingsDialog
+            open={settingsOpen}
+            config={config}
+            onClose={() => setSettingsOpen(false)}
+            onSave={saveConfig}
+          />
+        </Suspense>
+      )}
+      {dialogsWanted.tags && (
+        <Suspense fallback={null}>
+          <FavoriteTagsDialog
+            key={tagEditor?.key ?? "closed"}
+            open={tagEditor !== null}
+            mode={tagEditor?.mode ?? "collect"}
+            title={tagEditor?.title ?? ""}
+            url={tagEditor?.url ?? ""}
+            tags={tagEditor?.tags ?? []}
+            suggestions={favoriteTagSuggestions}
+            onSave={saveFavoriteTags}
+            onClose={() => setTagEditor(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
@@ -1733,7 +1830,7 @@ interface TabContentProps {
   onFocusHandled: () => void;
 }
 
-function TabContent(props: TabContentProps) {
+const TabContent = memo(function TabContent(props: TabContentProps) {
   const { tab } = props;
   /** The document is scrolled past its opening: offer a way back. */
   const [scrolledDown, setScrolledDown] = useState(false);
@@ -1861,7 +1958,7 @@ function TabContent(props: TabContentProps) {
       </div>
     </section>
   );
-}
+});
 
 /** The floating document zoom control: shrink, reset, grow. */
 function ZoomControl({ zoom, onChange }: { zoom: number; onChange: (zoom: number) => void }) {

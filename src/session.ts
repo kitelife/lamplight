@@ -15,6 +15,15 @@ export const SESSION_VERSION = 1;
 /** How many documents the home page shows under "最近阅读". */
 export const RECENT_HOME_LIMIT = 10;
 
+/** How many history entries are kept at all. Beyond this the oldest are
+ *  forgotten, which bounds the session file no matter how long the reader
+ *  uses the app. */
+export const RECENT_LIMIT = 200;
+
+/** Only the most recent history entries keep their results and marks. Older
+ *  ones are kept as a title and a URL, which is what the lists render. */
+export const RECENT_RESULT_LIMIT = 20;
+
 export interface SavedTab {
   kind: "html" | "pdf";
   /** "markdown" when the tab renders a Markdown document, "epub" for a
@@ -85,8 +94,37 @@ export async function loadSession(): Promise<SavedSession | null> {
 }
 
 /** saveSession stores the session; failures only reach the console, since
- *  a lost restore is not worth interrupting the reader. */
-export function saveSession(session: SavedSession): void {
+ *  a lost restore is not worth interrupting the reader. Serialising a large
+ *  session is deferred to idle time, so a save never competes with a render.
+ *  `immediate` is for pagehide, where a deferred callback may never run. */
+export function saveSession(session: SavedSession, immediate = false): void {
+  if (immediate) {
+    // Drop a deferred save: this newer snapshot supersedes it, and the
+    // page is going away before that callback could run anyway.
+    if (pendingSave !== null) {
+      window.clearTimeout(pendingSave);
+      pendingSave = null;
+    }
+    writeSession(session);
+    return;
+  }
+  scheduleIdle(() => writeSession(session));
+}
+
+/** The pending deferred save, replaced by a newer one since each call carries
+ *  the complete session. */
+let pendingSave: number | null = null;
+
+function scheduleIdle(task: () => void): void {
+  if (pendingSave !== null) window.clearTimeout(pendingSave);
+  const run = () => {
+    pendingSave = null;
+    task();
+  };
+  pendingSave = window.setTimeout(run, 0);
+}
+
+function writeSession(session: SavedSession): void {
   const raw = JSON.stringify(session);
   if (!isMyGo()) {
     try {
@@ -124,9 +162,20 @@ export function sessionFrom(
     version: SESSION_VERSION,
     tabs: persistable.map(savedTab),
     active: active < 0 ? 0 : active,
-    recent: merged,
+    recent: capRecent(merged),
     favorites: [...favorites].sort((a, b) => b.favoritedAt - a.favoritedAt),
   };
+}
+
+/** capRecent bounds the history: the list is cut to the most recent entries,
+ *  and only the newest few keep their results, since the rest exist only to
+ *  be listed and reopened. */
+export function capRecent(list: RecentDoc[]): RecentDoc[] {
+  return list
+    .slice(0, RECENT_LIMIT)
+    .map((doc, i) =>
+      i < RECENT_RESULT_LIMIT || doc.results.length === 0 ? doc : { ...doc, results: [] },
+    );
 }
 
 /** recentFromTab snapshots a tab for the home page's list. */
@@ -231,14 +280,25 @@ function normalizeSession(value: unknown): SavedSession | null {
     const tab = normalizeTab(t);
     return tab ? [tab] : [];
   });
-  const recent = Array.isArray(raw.recent)
-    ? raw.recent
-        .flatMap((r) => {
-          const doc = normalizeRecent(r);
-          return doc && !isGuideUrl(doc.url) ? [doc] : [];
-        })
-        .sort((a, b) => b.updatedAt - a.updatedAt)
+  const recentRaw = Array.isArray(raw.recent)
+    ? raw.recent.flatMap((r) => {
+        const doc = normalizeRecent(r);
+        return doc && !isGuideUrl(doc.url) ? [doc] : [];
+      })
     : [];
+  // A session written by an older build may carry repeats and no bound;
+  // both are fixed here so a legacy file cannot blow up the app.
+  const seen = new Set<string>();
+  const recent = capRecent(
+    recentRaw
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .filter((doc) => {
+        const key = recentKey(doc);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }),
+  );
   const favorites = Array.isArray(raw.favorites)
     ? raw.favorites
         .flatMap((f) => {

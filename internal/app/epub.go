@@ -47,8 +47,10 @@ const (
 	epubExtractMax = 1 << 30
 	epubEntryMax   = 20000
 	// epubCacheDirs bounds the books kept in the cache, least recently
-	// read first.
-	epubCacheDirs = 8
+	// read first; epubCacheBytes bounds their total unpacked size, so a few
+	// huge books cannot fill the disk even within the directory count.
+	epubCacheDirs  = 8
+	epubCacheBytes = 2 << 30
 	// epubBuildVersion invalidates joined pages whose builder changed.
 	epubBuildVersion = "1"
 )
@@ -264,7 +266,8 @@ func touchEPUB(dir string) {
 	_ = os.Chtimes(filepath.Join(dir, epubMetaName), now, now)
 }
 
-// pruneEPUBCache keeps the cache to its directory budget.
+// pruneEPUBCache keeps the cache within both its directory count and its
+// total size budget, dropping the least recently read books first.
 func (d *Docs) pruneEPUBCache(cache string) {
 	entries, err := os.ReadDir(cache)
 	if err != nil {
@@ -273,8 +276,10 @@ func (d *Docs) pruneEPUBCache(cache string) {
 	type book struct {
 		name string
 		mod  time.Time
+		size int64
 	}
 	books := make([]book, 0, len(entries))
+	var total int64
 	for _, entry := range entries {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), "build-") {
 			continue
@@ -283,15 +288,33 @@ func (d *Docs) pruneEPUBCache(cache string) {
 		if err != nil {
 			continue
 		}
-		books = append(books, book{entry.Name(), info.ModTime()})
-	}
-	if len(books) <= epubCacheDirs {
-		return
+		size := dirSize(filepath.Join(cache, entry.Name()))
+		total += size
+		books = append(books, book{entry.Name(), info.ModTime(), size})
 	}
 	sort.Slice(books, func(i, j int) bool { return books[i].mod.Before(books[j].mod) })
-	for _, b := range books[:len(books)-epubCacheDirs] {
+	for len(books) > epubCacheDirs || (total > epubCacheBytes && len(books) > 1) {
+		b := books[0]
+		books = books[1:]
+		total -= b.size
 		_ = os.RemoveAll(filepath.Join(cache, b.name))
 	}
+}
+
+// dirSize adds the sizes of the regular files below dir. Errors are treated
+// as zero: pruning is best-effort, never a reason to fail a read.
+func dirSize(dir string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil
+		}
+		if info, err := entry.Info(); err == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }
 
 // unpackEPUB writes the archive's files below root. Entries that would

@@ -5,7 +5,7 @@ import { renderGraphvizInDocument } from "@/graphviz";
 import { highlightCodeBlocks } from "@/prism";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
 import {
-  markTextInDoc,
+  markTextsInDoc,
   readSelection,
   setActiveMark,
   scrollMarkToView,
@@ -465,9 +465,12 @@ export function HtmlView({
       setReaderFailed(false);
     }
     unwrapAllMarks(doc);
-    for (const result of tab.results) {
-      if (result.scope !== "document") markTextInDoc(doc, result.sourceText, result.id);
-    }
+    markTextsInDoc(
+      doc,
+      tab.results
+        .filter((r) => r.scope !== "document")
+        .map((r) => ({ text: r.sourceText, id: r.id })),
+    );
     setActiveMark(doc, activeResultRef.current);
     // Typography changes are handled below without rebuilding the page.
   }, [readerMode, docReady, tab.html, frameMode, frameLoaded]);
@@ -590,11 +593,12 @@ export function HtmlView({
       if (cancelled) return;
       const doc = iframeRef.current?.contentDocument;
       if (!doc) return;
-      let missing = 0;
-      for (const r of tab.results) {
-        if (r.scope === "document") continue;
-        if (!markTextInDoc(doc, r.sourceText, r.id)) missing++;
-      }
+      const missing = markTextsInDoc(
+        doc,
+        tab.results
+          .filter((r) => r.scope !== "document")
+          .map((r) => ({ text: r.sourceText, id: r.id })),
+      );
       attempt++;
       if (missing > 0 && attempt < 10) {
         timers.push(window.setTimeout(mark, Math.min(1000, attempt * 120)));
