@@ -41,8 +41,10 @@ const (
 	// epubMetaName records what the joined page was built from.
 	epubMetaName = "__lamplight_epub__.json"
 
-	// epubLimit bounds the archive on disk; extractLimit bounds it
-	// unpacked, so a ZIP bomb cannot fill the cache.
+	// epubLimit bounds the archive the reader accepts; epubExtractMax
+	// bounds it unpacked, so a ZIP bomb cannot fill the cache. The archive
+	// is streamed from its file rather than held in memory, so this is a
+	// policy limit, not a memory bound.
 	epubLimit      = 512 << 20
 	epubExtractMax = 1 << 30
 	epubEntryMax   = 20000
@@ -115,7 +117,9 @@ var (
 
 // ReadEPUB opens a local EPUB for reading. The archive is unpacked into the
 // cache and the book's spine joined into one page, served over loopback
-// with the book's own styles, images and fonts.
+// with the book's own styles, images and fonts. The archive is streamed
+// from its file, so a large book costs a buffer per entry rather than a
+// copy of the whole file.
 func (d *Docs) ReadEPUB(ctx context.Context, filePath string) (FetchedDoc, error) {
 	if !filepath.IsAbs(filePath) {
 		return FetchedDoc{}, errors.New("非法路径")
@@ -123,12 +127,35 @@ func (d *Docs) ReadEPUB(ctx context.Context, filePath string) (FetchedDoc, error
 	if !strings.EqualFold(filepath.Ext(filePath), ".epub") {
 		return FetchedDoc{}, errors.New("仅支持 EPUB 文件")
 	}
-	data, err := readFileLimited(filePath, epubLimit)
+	f, err := os.Open(filePath)
 	if err != nil {
 		return FetchedDoc{}, fmt.Errorf("读取 EPUB 失败: %w", err)
 	}
-	hash := sourceHash(data)
-	dir, err := d.extractEPUB(ctx, hash, data)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return FetchedDoc{}, fmt.Errorf("读取 EPUB 失败: %w", err)
+	}
+	if info.IsDir() {
+		return FetchedDoc{}, errors.New("仅支持 EPUB 文件")
+	}
+	if info.Size() > epubLimit {
+		return FetchedDoc{}, fmt.Errorf(
+			"EPUB 文件过大：%.0f MiB，上限 %d MiB",
+			float64(info.Size())/(1<<20), epubLimit>>20,
+		)
+	}
+	if err := ctx.Err(); err != nil {
+		return FetchedDoc{}, err
+	}
+	hash, err := sourceHashReader(f)
+	if err != nil {
+		return FetchedDoc{}, fmt.Errorf("读取 EPUB 失败: %w", err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return FetchedDoc{}, fmt.Errorf("读取 EPUB 失败: %w", err)
+	}
+	dir, err := d.extractEPUB(ctx, hash, f, info.Size())
 	if err != nil {
 		return FetchedDoc{}, err
 	}
@@ -155,8 +182,10 @@ func (d *Docs) ReadEPUB(ctx context.Context, filePath string) (FetchedDoc, error
 }
 
 // extractEPUB unpacks an archive into a cache directory named by its hash,
-// reusing an earlier extract of the same bytes. It returns the directory.
-func (d *Docs) extractEPUB(ctx context.Context, hash string, data []byte) (string, error) {
+// reusing an earlier extract of the same bytes. It reads the archive
+// through r, so the caller can pass an open file and avoid buffering it.
+// It returns the directory.
+func (d *Docs) extractEPUB(ctx context.Context, hash string, r io.ReaderAt, size int64) (string, error) {
 	cache, err := d.epubCacheDir()
 	if err != nil {
 		return "", err
@@ -190,7 +219,7 @@ func (d *Docs) extractEPUB(ctx context.Context, hash string, data []byte) (strin
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if err := unpackEPUB(data, tmp); err != nil {
+	if err := unpackEPUBReader(r, size, tmp); err != nil {
 		return "", err
 	}
 	title, err := buildEPUBPage(tmp)
@@ -317,11 +346,18 @@ func dirSize(dir string) int64 {
 	return total
 }
 
-// unpackEPUB writes the archive's files below root. Entries that would
-// escape root — absolute paths, "..", drive letters — are skipped, and the
-// unpacked size is bounded.
+// unpackEPUB writes the archive's files below root. It is a convenience
+// wrapper for callers that already hold the archive in memory; the reader
+// itself uses unpackEPUBReader on the open file.
 func unpackEPUB(data []byte, root string) error {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	return unpackEPUBReader(bytes.NewReader(data), int64(len(data)), root)
+}
+
+// unpackEPUBReader writes the archive's files below root, reading through r.
+// Entries that would escape root — absolute paths, "..", drive letters — are
+// skipped, and the unpacked size is bounded.
+func unpackEPUBReader(r io.ReaderAt, size int64, root string) error {
+	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return fmt.Errorf("EPUB 文件损坏: %w", err)
 	}

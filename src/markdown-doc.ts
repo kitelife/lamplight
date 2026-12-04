@@ -18,7 +18,7 @@ import { cleanStraySpacing } from "@/html-clean";
 import { calloutExtension } from "@/markdown-callout";
 import { emphasisTokenizer } from "@/markdown-emphasis";
 import { mathExtensions } from "@/markdown-math";
-import { flattenForeignObjects, katexMath, normalizeMermaidMath } from "@/mermaid-math";
+import { flattenForeignObjects, normalizeMermaidMath } from "@/mermaid-math";
 import { repairMermaid } from "@/mermaid-source";
 import { sanitizeHtml } from "@/sanitize";
 import { renderSvgSource, svgImg } from "@/svg-embed";
@@ -263,7 +263,10 @@ async function renderMermaid(source: string): Promise<string | null> {
   if (!source.trim()) return null;
   const mermaid = normalizeMermaidMath(source);
   try {
-    const { render } = await import("pele");
+    const [{ render }, { katexMath }] = await Promise.all([
+      import("pele"),
+      import("@/mermaid-math-katex"),
+    ]);
     try {
       return flattenForeignObjects(render(mermaid, { math: katexMath }).svg);
     } catch {

@@ -1,11 +1,11 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import { clampResultFontSize, fontFamilyCss } from "@/result-font";
 import { Button } from "@/registry/components/button/button";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
 import { Textarea } from "@/registry/components/textarea/textarea";
-import { flattenForeignObjects, katexMath, normalizeMermaidMath } from "@/mermaid-math";
+import { flattenForeignObjects, normalizeMermaidMath } from "@/mermaid-math";
 import { repairMermaid } from "@/mermaid-source";
-import { renderRich } from "@/rich-text";
+import { renderRich, renderRichNow } from "@/rich-text";
 import { highlightCodeBlocks } from "@/prism";
 import type { ResultItem } from "@/types";
 import styles from "./app.module.css";
@@ -475,7 +475,31 @@ function RichAnswer({
   useEffect(() => {
     if (!streaming) setRendered(content);
   }, [content, streaming]);
-  const rich = useMemo(() => (rendered ? renderRich(rendered) : ""), [rendered]);
+  // Rich rendering may first load KaTeX, so it is async; a newer text
+  // cancels the older render before its result lands. The initial value is
+  // rendered synchronously when it needs no math, so a card does not flash
+  // its Markdown source on the first paint.
+  const [rich, setRich] = useState(() => renderRichNow(content) ?? "");
+  useEffect(() => {
+    if (!rendered) {
+      setRich("");
+      return;
+    }
+    let cancelled = false;
+    renderRich(rendered).then(
+      (html) => {
+        if (!cancelled) setRich(html);
+      },
+      (err: Error) => {
+        if (cancelled) return;
+        console.error("rich render:", err);
+        setRich("");
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [rendered]);
 
   // Code blocks light up once the stream settles: a delta rerender
   // replaces the DOM under this div, so Prism runs after the text stops
@@ -499,7 +523,10 @@ function RichAnswer({
       void (async () => {
         const nodes = bodyRef.current?.querySelectorAll("[data-lp-mermaid]");
         if (!nodes || nodes.length === 0 || cancelled) return;
-        const { render } = await import("pele");
+        const [{ render }, { katexMath }] = await Promise.all([
+          import("pele"),
+          import("@/mermaid-math-katex"),
+        ]);
         // A parse failure must not leave an error diagram in the page; the
         // block's own source is the fallback. A label Mermaid cannot read
         // gets one repaired attempt before the source stays.
@@ -526,7 +553,12 @@ function RichAnswer({
     };
   }, [rich, id]);
 
-  if (!rich) return null;
+  // Until the rich HTML (and the first math load) is ready, show the text
+  // as it arrived rather than a blank block.
+  if (!rich) {
+    if (!rendered) return null;
+    return <div className={styles.cardRich}>{rendered}</div>;
+  }
   return (
     <div
       ref={bodyRef}

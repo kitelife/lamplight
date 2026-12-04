@@ -1,3 +1,4 @@
+import { loadKatex } from "@/katex-runtime";
 import { mathStyle, pageUsesMath, renderMathInDocument } from "@/math-render";
 import { extractPageTex } from "@/tex-macros";
 import { dropEmptyBlocks, stripStrayBreaks } from "@/html-clean";
@@ -132,10 +133,17 @@ export interface SanitizeOptions {
 /**
  * sanitizeHtml parses fetched HTML, strips everything active (scripts, event
  * handlers, meta refresh, non-stylesheet links), injects a <base> so relative
- * URLs resolve, and returns a document ready for the sandboxed iframe.
+ * URLs resolve, and returns a document ready for the sandboxed iframe. A
+ * page that uses math loads KaTeX first, so the renderer stays out of the
+ * startup path for pages that never need it.
  */
-export function sanitizeHtml(html: string, baseUrl: string, opts: SanitizeOptions = {}): string {
+export async function sanitizeHtml(
+  html: string,
+  baseUrl: string,
+  opts: SanitizeOptions = {},
+): Promise<string> {
   const wantsMath = opts.math ?? pageUsesMath(html);
+  if (wantsMath) await loadKatex();
   const doc = new DOMParser().parseFromString(html, "text/html");
   // Read the page's TeX macros and custom colors before the scripts that
   // define them are stripped below.

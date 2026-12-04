@@ -180,7 +180,9 @@ export const Docs = {
   /**
    * ReadEPUB opens a local EPUB for reading. The archive is unpacked into the
    * cache and the book's spine joined into one page, served over loopback
-   * with the book's own styles, images and fonts.
+   * with the book's own styles, images and fonts. The archive is streamed
+   * from its file, so a large book costs a buffer per entry rather than a
+   * copy of the whole file.
    */
   readEPUB(filePath: string): Promise<FetchedDoc> {
     return call("Docs.ReadEPUB", filePath);

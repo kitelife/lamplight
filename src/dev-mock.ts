@@ -37,6 +37,7 @@ const sampleArticle = `<!doctype html>
 <h1>The Attention Mechanism</h1>
 <p>The attention mechanism allows a model to focus on the relevant parts of the input when producing each element of the output. Instead of compressing an entire sequence into a single fixed-size vector, attention computes a weighted sum over all input positions, where the weights are learned from the data.</p>
 <p id="target">Self-attention, also known as intra-attention, relates different positions of the same sequence to build a representation of that sequence. It has become the core building block of Transformer architectures, powering large language models.</p>
+<p>The scaled dot-product attention is $$\\mathrm{Attention}(Q, K, V) = \\mathrm{softmax}\\!\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right) V$$ and the key width is $d_k = 64$.</p>
 <p>For a deeper dive, see the <a href="https://example.com/transformers">original Transformer paper</a> and its many follow-up works.</p>
 </body>
 </html>`;
@@ -125,6 +126,13 @@ def attention(Q, K, V):
 | Query | What to look for |
 | Key | What is on offer |
 | Value | What is passed on |
+
+\`\`\`mermaid
+flowchart LR
+  Q["Query $Q$"] --> S["Score $\\frac{QK^\\top}{\\sqrt{d_k}}$"]
+  K["Key $K$"] --> S
+  S --> V["Output $\\alpha V$"]
+\`\`\`
 `;
 
 export async function mockReadMarkdown(path: string): Promise<FetchedDoc> {
@@ -238,6 +246,7 @@ export async function mockStream(kind: "translate" | "ask", onDelta: (s: string)
           "    return weights @ V",
           "```",
           "通过 对 所有 输入 位置 计算 加权 和 ， 权重 由 数据 学习 得到 。",
+          "$$\\mathrm{Attention}(Q,K,V)=\\mathrm{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V$$",
         ].join(" ");
   for (const w of words.split(" ")) {
     await sleep(60);

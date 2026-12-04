@@ -1,10 +1,10 @@
 /** LaTeX rendering for sanitized pages. The reader strips a page's scripts,
  *  so a page that expects KaTeX or MathJax to run would otherwise show the
- *  raw formulas. The app already bundles KaTeX for Ask answers; here it
- *  renders the page's text nodes and injects the matching stylesheet, with
- *  font URLs made absolute because the page lives in another document. */
-import katex from "katex";
-import katexCss from "katex/dist/katex.min.css?inline";
+ *  raw formulas. KaTeX loads on first use (see @/katex-runtime); when a page
+ *  uses math, sanitizeHtml awaits it before calling in here. The matching
+ *  stylesheet is inlined with absolute font URLs because the page lives in
+ *  another document. */
+import { loadedKatex, loadedKatexCss } from "@/katex-runtime";
 import { applyTexColors, type PageTex } from "@/tex-macros";
 
 const IGNORED_TAGS = new Set([
@@ -179,6 +179,8 @@ function splitAtDelimiters(text: string): Piece[] {
 /** renderFormula turns LaTeX into KaTeX markup in doc's own document. The
  *  macros and custom colors the page defined travel with every formula. */
 function renderFormula(doc: Document, tex: string, display: boolean, page: PageTex): Node | null {
+  const katex = loadedKatex();
+  if (!katex) return null;
   try {
     const html = katex.renderToString(applyTexColors(tex, page.colors), {
       displayMode: display,
@@ -259,11 +261,13 @@ function absoluteUrls(css: string): string {
   });
 }
 
-/** mathStyle returns the KaTeX stylesheet for an injected page. */
+/** mathStyle returns the KaTeX stylesheet for an injected page. The caller
+ *  must have awaited @/katex-runtime's loadKatex already. */
 export function mathStyle(doc: Document): HTMLStyleElement {
   const style = doc.createElement("style");
   // Reader mode takes the page's own sheets out; KaTeX's stays.
   style.id = "lp-math-style";
-  style.textContent = absoluteUrls(katexCss);
+  const css = loadedKatexCss();
+  style.textContent = css ? absoluteUrls(css) : "";
   return style;
 }

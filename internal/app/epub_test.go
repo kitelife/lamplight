@@ -219,6 +219,37 @@ func TestReadEPUBRejectsOtherFiles(t *testing.T) {
 	}
 }
 
+func TestReadEPUBRejectsOversizedFile(t *testing.T) {
+	cache := t.TempDir()
+	docs := &Docs{local: newLocalAssets(), render: &Renderer{}, cacheDir: cache}
+
+	path := filepath.Join(t.TempDir(), "huge.epub")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A sparse file: the size is over the limit without using the disk.
+	if err := f.Truncate(epubLimit + 1); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := docs.ReadEPUB(context.Background(), path); err == nil || !strings.Contains(err.Error(), "过大") {
+		t.Fatalf("error = %v, want an explicit oversized-file error", err)
+	}
+	// Rejected before extraction: no cache directory was built for it.
+	if entries, err := os.ReadDir(filepath.Join(cache, "epub")); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() {
+				t.Fatalf("oversized EPUB left a cache entry %q", entry.Name())
+			}
+		}
+	}
+}
+
 func TestUnpackEPUBSkipsUnsafeEntries(t *testing.T) {
 	files := sampleEPUBFiles()
 	delete(files, "META-INF/container.xml")
@@ -231,8 +262,16 @@ func TestUnpackEPUBSkipsUnsafeEntries(t *testing.T) {
 	if err := unpackEPUB(data, root); err != nil {
 		t.Fatal(err)
 	}
+	// The streaming entry point must enforce the same path rules.
+	streamRoot := t.TempDir()
+	if err := unpackEPUBReader(bytes.NewReader(data), int64(len(data)), streamRoot); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(filepath.Join(parent, "evil.txt")); !os.IsNotExist(err) {
 		t.Fatal("an unsafe archive entry escaped the extract root")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(streamRoot), "evil.txt")); !os.IsNotExist(err) {
+		t.Fatal("an unsafe archive entry escaped the streaming extract root")
 	}
 	if _, err := os.Stat("/absolute.txt"); !os.IsNotExist(err) {
 		t.Fatal("an absolute archive entry was written")

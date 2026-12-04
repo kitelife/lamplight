@@ -15,10 +15,9 @@
  * is shown as an <img> of a data: URL, which renders it in the browser's
  * isolated image context (see svg-embed).
  */
-import katex from "katex";
-import "katex/dist/katex.min.css";
 import { marked } from "marked";
 import { cleanStraySpacing } from "@/html-clean";
+import { loadKatex, loadedKatex } from "@/katex-runtime";
 import { emphasisTokenizer } from "@/markdown-emphasis";
 import { mathExtensions } from "@/markdown-math";
 import { renderSvgSource, svgImg } from "@/svg-embed";
@@ -235,6 +234,8 @@ export function detectFormat(text: string): "html" | "markdown" {
 /** renderMathLocked renders one formula; errors stay readable in red
  *  instead of breaking the whole card (a stream renders half formulas). */
 function renderMath(tex: string, display: boolean): string {
+  const katex = loadedKatex();
+  if (!katex) return `<code>${escapeHtml(tex)}</code>`;
   try {
     return katex.renderToString(tex, { displayMode: display, throwOnError: false });
   } catch {
@@ -267,16 +268,32 @@ function replacePlaceholders(html: string): string {
     });
 }
 
-/** renderRich renders an Ask answer as safe HTML, whatever format it came
- *  in: Markdown parsed by marked, HTML read as-is, both sanitized, then
- *  math and mermaid restored. The stream reruns it per delta, which cards
- *  this small take in stride. */
-export function renderRich(text: string): string {
+/** The markup that can make the Markdown parser collect a formula, so the
+ *  math runtime can load before the parse begins. */
+const MAY_HAVE_MATH = /[$\\]|```[ \t]*(?:latex|tex|math|katex)\b/i;
+
+/** renderRichNow renders synchronously when no math runtime is needed, which
+ *  is the common case and keeps a card from flashing its Markdown source
+ *  while the async path settles. It returns null when the text holds a
+ *  formula but KaTeX has not loaded yet. */
+export function renderRichNow(text: string): string | null {
   if (!text) return "";
+  if (detectFormat(text) === "html") return sanitizeHtmlFragment(text);
+  if (MAY_HAVE_MATH.test(text) && !loadedKatex()) return null;
   mathStore.length = 0;
   mermaidStore.length = 0;
   svgStore.length = 0;
-  if (detectFormat(text) === "html") return sanitizeHtmlFragment(text);
   const html = marked.parse(text, { async: false, gfm: true, breaks: true });
   return replacePlaceholders(sanitizeHtmlFragment(typeof html === "string" ? html : ""));
+}
+
+/** renderRich renders an Ask answer as safe HTML, whatever format it came
+ *  in: Markdown parsed by marked, HTML read as-is, both sanitized, then
+ *  math and mermaid restored. The stream reruns it per delta, which cards
+ *  this small take in stride. KaTeX is loaded first when the text may hold
+ *  a formula: after that await the parse and replacement run synchronously,
+ *  so two renders cannot interleave their collected formulas. */
+export async function renderRich(text: string): Promise<string> {
+  if (MAY_HAVE_MATH.test(text) && detectFormat(text) !== "html") await loadKatex();
+  return renderRichNow(text) ?? "";
 }

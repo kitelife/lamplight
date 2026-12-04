@@ -158,7 +158,7 @@ Markdown/EPUB 渲染落盘缓存、pdf.js 懒加载、Graphviz/Mermaid/Prism 动
 
 ---
 
-### P1-3 标记重建为 $O(N \times M)$
+### P1-4 标记重建为 $O(N \times M)$（会话体积见「三、资源占用」）
 
 **证据**
 
@@ -176,16 +176,19 @@ PDF 按页增量建立 mark，避免每页遍历全部结果。
 
 - **流式抖动/闪烁**：整块 `innerHTML` 每 delta 替换 + 强制滚动到底。
   配合 P0-1 的节流与“流式纯文本、结束再富文本”能显著改善。
-- **首屏体积**：首屏 `index` JS 938KB、CSS 121KB；KaTeX 已静态进入主包
+  → 已修（P0-1）。
+- **首屏体积（改前）**：首屏 `index` JS 938KB、CSS 121KB；KaTeX 已静态进入主包
   （`src/rich-text.ts`、`src/math-render.ts` 顶层 import，dist 中 katex 标识
   600+ 次）。`viz` 1.36MB、`pdf.worker` 1.27MB、`pele` 705KB 已是懒加载。
-  建议：KaTeX/Markdown 渲染按需动态 import 并延迟注入 CSS；
-  `SettingsDialog`、`FavoriteTagsDialog` 改 lazy。
+  → 已修（P2-1）：改后 index 629KB / CSS 90KB，KaTeX 259KB + 样式 30KB
+  独立按需加载；`viz`/`pdf.worker`/`pele` 仍为懒加载。
 - **动态页等待无反馈**：最长 20s 的隐藏窗口渲染只有骨架屏。建议展示阶段与
-  耗时，提供取消。
-- **恢复体验**：目前所有标签同时转圈；改为活动 tab 优先。
+  耗时，提供取消。→ 未做。
+- **恢复体验**：目前所有标签同时转圈；改为活动 tab 优先。→ 已修（P1-2）。
 - **PDF 缩放跳变**：整页重建导致位置漂移；配合 P0-3 去抖与局部重渲染。
+  → 已修（P0-3）。
 - **hover 跨文档 DOM 开销**：见 P0-2，鼠标移动会触发隐藏 iframe 的 mark 更新。
+  → 已修（P0-2，信号只下发给活动 tab）。
 
 ---
 
@@ -193,18 +196,23 @@ PDF 按页增量建立 mark，避免每页遍历全部结果。
 
 - **内存**：常驻标签页的 iframe DOM、PDF canvas、bridge 上的 HTML/PDF 大对象
   是三大来源。建议给 bridge 单次载荷设上限并对超限文档走 loopback URL。
+  → PDF 已改 loopback + canvas 虚拟化（P0-3）；HTML 仍走 `srcdoc`，
+  标签页仍常驻挂载（未做 LRU）。
 - **CPU**：`sanitizeHtml`（`src/sanitize.ts:139`）在打开文档时同步跑在主线程，
   大页面会直接卡 UI；Markdown/KaTeX 同理。中期建议把解析/渲染移到 Worker，
   或 Go 侧用 `golang.org/x/net/html` 做白名单净化后由 loopback + CSP 加载，
-  避免 `srcdoc` 大字符串。
-- **磁盘**：Markdown 缓存 16 × 8MB ≈ 128MB 尚可；EPUB 缓存是 8 个目录 ×
-  单本解压上限 1GB，最坏可达 8GB。建议改为**总字节预算**（如 2GB）而非
-  数量预算，并在启动时清理过期项。
-- **会话文件**：`recent` 没有上限，且每条都保存全部 results
+  避免 `srcdoc` 大字符串。→ 未做（P2-3）。
+- **磁盘（改前）**：Markdown 缓存 16 × 8MB ≈ 128MB 尚可；EPUB 缓存是 8 个目录 ×
+  单本解压上限 1GB，最坏可达 8GB。
+  → 已修（P2-2）：EPUB 改为目录数 + 总字节双重预算（8 本 / 2GB），
+  解压改为流式，超限明确报错。
+- **会话文件（改前）**：`recent` 没有上限，且每条都保存全部 results
   （`src/session.ts:191`）；同一文档可能同时存在于 `tabs`、`recent`、
   `favorites` 三份。`Session.Save` 在 Go 侧还会 `json.Valid` 全量解析一次
   （`internal/app/session.go:53`），与前端 `JSON.stringify` 叠加。超过 16MB
   后保存失败只打 console（`saveSession` 静默），用户会丢会话。
+  → 已修（P1-3）：recent 上限 200、仅最近 20 条保留 results、去重、
+  序列化延迟到空闲；16MB 静默失败仍在（尚未加用户提示）。
 - **渲染进程**：每次动态页渲染新建并销毁一个隐藏窗口；可考虑复用渲染窗口池。
 
 ---
@@ -241,15 +249,43 @@ PDF 按页增量建立 mark，避免每页遍历全部结果。
 - [x] 文档归档
 - [x] P0-1 流式渲染
 - [x] P0-2 标签页降载（后台标签保持挂载；未做 LRU 卸载）
-- [x] P0-3 PDF 加载与渲染（loopback URL + 画布虚拟化 + 缩放去抖）
+- [x] P0-3 PDF 加载与渲染（loopback URL + 画布虚拟化 + 缩放去抖）。
+  实测 `http.ServeFile` 在该环境会因 sendfile 受限而截断响应（`Content-Length`
+  正常但 512 字节即 `unexpected EOF`），故改用 `http.ServeContent` 并对
+  `bufferedFile` 隐藏 `*os.File` 具体类型以强制走普通 copy 路径
 - [x] P1-1 页面缓存（内存 LRU + 10 分钟 TTL，按 URL 命中；未做手动刷新）+ `htmlTitle` 原地扫描
 - [x] P1-2 恢复顺序（活动标签优先，其余空闲后串行加载）
 - [x] P1-3 会话体积（recent 上限 200、仅最近 20 条保留 results、
   去重、序列化延迟到空闲）
 - [x] P1-4 标记批量重建（单次建文本索引，批量匹配后逆序写入）
-- [x] P2-1 设置/收藏标签对话框按需加载（首屏 index 938KB → 919KB，
-  settings-dialog 17KB、favorite-tags-dialog 2.7KB 独立分包）
-- [x] P2-2 EPUB 缓存改为目录数 + 总字节双重预算（8 本 / 2GB）
-- [ ] P2 未做：KaTeX 仍随 Markdown 解析静态加载（marked 扩展同步渲染，
-  需先改造为异步占位才能懒加载）；EPUB 归档仍未流式读取；render/sanitize
-  仍在主线程
+- [x] P2-1 设置/收藏标签对话框按需加载；KaTeX 改为首次使用时动态加载
+  （`src/katex-runtime.ts`，含样式注入），Mermaid 的 KaTeX 解析器拆到
+  `mermaid-math-katex.ts` 随 Pele 懒加载，`renderRich`/`sanitizeHtml`
+  改为异步等待数学运行时。首屏 index 939KB → 629KB，CSS 120KB → 90KB；
+  katex 259KB 与样式 30KB 独立按需加载
+- [x] P2-2 EPUB 缓存改为目录数 + 总字节双重预算（8 本 / 2GB）；
+  归档改为基于 `*os.File` 的流式解压，不再整本读入内存
+  （哈希仍会完整读一遍文件，属 I/O 而非内存占用）；
+  `epubLimit` 超限时明确报错“文件过大”
+- [ ] P2-3 未做：render/sanitize 仍在主线程（Worker 无可靠 DOMParser，
+  Go 侧净化会复制白名单并改变安全模型，留待单独 spike）
+
+---
+
+## 六、验收记录
+
+- 自动化：`bun run typecheck`、`GOCACHE=/tmp/lp-gocache go test ./...`、
+  `bun run build:web` 均通过（2026-12-04）。
+  > 注：本机 Go 默认缓存目录不可写，测试需显式 `GOCACHE`；
+  > `mygo` 相关命令同样需要（`bunx mygo generate` 已重新生成 `src/mygo.ts`）。
+- 新增回归测试：`TestFetchCachesPages`、`TestHtmlTitle`、
+  `TestLocalAssetsServesRegisteredFile`、`TestReadEPUBRejectsOversizedFile`，
+  并扩展 `TestUnpackEPUBSkipsUnsafeEntries` 覆盖流式解压入口。
+- 构建产物：`index` 629KB (gzip 205KB)、CSS 90KB；`katex` 259KB、
+  `katex-css` 30KB、`mermaid-math-katex` 0.79KB 为按需 chunk；
+  主包中 `KaTeX_Main` 出现次数为 0。
+- 人工验收（已通过）：浏览器预览 `bun run dev:web`（127.0.0.1:5173）。
+  为此在 `src/dev-mock.ts` 补了四条数学路径的夹具：
+  示例文章行内/独立公式（sanitize 路径）、`sample.md` 公式 + 带 `$…$`
+  标签的 Mermaid（文档渲染路径）、Ask mock 回答结尾公式（结果卡片路径）。
+  结果符合预期：无原始 LaTeX 闪现，公式与 Mermaid 标签数学均正常渲染。

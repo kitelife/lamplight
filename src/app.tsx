@@ -351,7 +351,7 @@ export default function App() {
         patchTab(tabId, {
           kind: "html",
           format: undefined,
-          html: sanitizeHtml(doc.html, doc.url),
+          html: await sanitizeHtml(doc.html, doc.url),
           htmlBase: doc.url,
           url: path,
           loading: false,
@@ -478,7 +478,7 @@ export default function App() {
         patchTab(tabId, {
           kind: "html",
           format: "epub",
-          html: sanitizeHtml(doc.html, doc.url),
+          html: await sanitizeHtml(doc.html, doc.url),
           htmlBase: doc.url,
           url: path,
           loading: false,
@@ -565,8 +565,8 @@ export default function App() {
         pdf: undefined,
       });
       patchTitle(tabId, url);
-      docsFetch(url).then(
-        (doc) => {
+      docsFetch(url)
+        .then(async (doc) => {
           const address = doc.localPath || doc.url;
           if (doc.format === "markdown") {
             showMarkdown(tabId, doc, address, safeHost(address));
@@ -574,15 +574,16 @@ export default function App() {
           }
           patchTab(tabId, {
             format: undefined,
-            html: sanitizeHtml(doc.html, doc.url),
+            html: await sanitizeHtml(doc.html, doc.url),
             htmlBase: doc.url,
             url: address,
             loading: false,
           });
           patchTitle(tabId, doc.title || safeHost(address));
-        },
-        (err: Error) => patchTab(tabId, { loading: false, loadError: err.message ?? String(err) }),
-      );
+        })
+        .catch((err: Error) =>
+          patchTab(tabId, { loading: false, loadError: err.message ?? String(err) }),
+        );
     },
     [patchTab, patchTitle, loadGuide, loadLocalPath, showMarkdown, unlockTitle],
   );
