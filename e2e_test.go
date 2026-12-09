@@ -803,6 +803,47 @@ func TestE2ERecentDocument(t *testing.T) {
 	}
 }
 
+// TestE2ERecentKeepsOldContext checks that a document keeps its results no
+// matter how long ago it was read: results are stored per document, not
+// dropped from the history after a few entries.
+func TestE2ERecentKeepsOldContext(t *testing.T) {
+	const count = 25
+	text := "Self-attention, also known as intra-attention, relates different positions of the same sequence."
+	base := time.Now().Add(-time.Duration(count) * time.Hour).UnixMilli()
+	entries := make([]string, count)
+	for i := 0; i < count; i++ {
+		entries[i] = fmt.Sprintf(
+			`{"kind":"html","title":"Doc %d","url":%q,"source":"web","split":true,"splitWidth":440,"updatedAt":%d,"results":[{"id":%d,"kind":"translate","sourceText":%q,"content":%q,"status":"done"}]}`,
+			i+1, fmt.Sprintf("%s/doc-%d", articleURL, i), base+int64(i)*1000, 9100+i, text,
+			fmt.Sprintf("第%d篇的历史内容。", i+1))
+	}
+	session := fmt.Sprintf(`{"version":1,"tabs":[],"active":0,"recent":[%s]}`, strings.Join(entries, ","))
+	w := newE2EWindowWithSession(t, session)
+	p := w.Page()
+
+	waitFor(t, p, `document.querySelector('input[aria-label="文档地址"]')`)
+	eval(t, p, `document.querySelector('button[aria-label="阅读历史"]').click()`)
+	waitFor(t, p, fmt.Sprintf(`document.querySelectorAll('aside[aria-label="阅读历史"] li > button[data-lp-history-item]').length === %d`, count))
+
+	// The oldest entry still opens with the translation it was saved with.
+	eval(t, p, `(() => {
+		const items = document.querySelectorAll('aside[aria-label="阅读历史"] li > button[data-lp-history-item]');
+		items[items.length - 1].click();
+	})()`)
+	waitFor(t, p, e2eFrameReady("#target"))
+	waitFor(t, p, `document.querySelector('article button[aria-expanded="false"]') !== null`)
+	eval(t, p, `document.querySelector('article button[aria-expanded="false"]').click()`)
+	waitFor(t, p, `(() => {
+		const card = document.querySelector('article');
+		return !!card && card.innerText.indexOf('第1篇的历史内容') >= 0;
+	})()`)
+	waitFor(t, p, `document.querySelector('iframe').contentDocument.querySelector('mark.lp-mark[data-lp-id]') !== null`)
+
+	if errs := pageErrors(t, p); errs != "" {
+		t.Fatalf("e2e: page errors: %s", errs)
+	}
+}
+
 // TestE2ERecentRemoval clears an unopened document from the home list and
 // the history panel.
 func TestE2ERecentRemoval(t *testing.T) {

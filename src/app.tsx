@@ -19,19 +19,28 @@ import { renderMarkdownDocCached } from "@/markdown-cache";
 import { isMarkdownPath } from "@/markdown-doc";
 import { GUIDE_TITLE, GUIDE_URL, isGuideUrl } from "@/guide";
 import {
-  loadSession,
-  saveSession,
-  sessionFrom,
-  recentFromTab,
-  favoriteFromTab,
-  recentFromFavorite,
   recentKey,
+  recentMetaOf,
+  favoriteMetaOf,
+  savedTabOf,
   normalizeTags,
-  capRecent,
   RECENT_HOME_LIMIT,
+  type DocMeta,
   type FavoriteDoc,
   type RecentDoc,
+  type SavedTab,
 } from "@/session";
+import {
+  loadStartup,
+  openDocument as openStoredDocument,
+  saveDocument,
+  touchDocument,
+  forgetDocument,
+  saveOpenTabs,
+  addFavorite,
+  setFavoriteTags,
+  removeFavorite as removeFavoriteDoc,
+} from "@/history";
 import { wrapRange } from "@/selection";
 import { paragraphAround } from "@/paragraph";
 import { selectionMarkup } from "@/doc-markup";
@@ -213,6 +222,7 @@ function remapResults(results: ResultItem[]): ResultItem[] {
  *  favorite already in the anthology. */
 interface TagEditorState {
   mode: "collect" | "edit";
+  kind: "html" | "pdf";
   key: string;
   title: string;
   url: string;
@@ -275,6 +285,11 @@ export default function App() {
   recentRef.current = recent;
   const favoritesRef = useRef(favorites);
   favoritesRef.current = favorites;
+  /** The last snapshot written for each open document, so a tab is only
+   *  rewritten when something about it actually changed. */
+  const savedDocs = useRef(new Map<string, string>());
+  /** The last tab layout written. */
+  const savedLayout = useRef("");
   /** The last dropped batch, so two reports of one drop open one tab. */
   const lastDropRef = useRef({ key: "", at: 0 });
 
@@ -647,10 +662,9 @@ export default function App() {
     };
   }, [openDroppedFiles]);
 
-  /** Open a document from the home page's list, with the results and split
-   *  it had when it was last read. */
-  const openRecentDoc = useCallback(
-    (tabId: number, doc: RecentDoc) => {
+  /** Put a stored document into a tab and start loading its page. */
+  const applyStoredDoc = useCallback(
+    (tabId: number, doc: SavedTab) => {
       const results = remapResults(doc.results);
       patchTab(tabId, {
         kind: doc.kind,
@@ -675,10 +689,44 @@ export default function App() {
     [loadLocalPath, loadPdf, loadUrl, patchTab],
   );
 
+  /** Load a stored document's results and open it in a tab. A document the
+   *  store no longer has still opens by its address, without results. */
+  const openStored = useCallback(
+    async (tabId: number, doc: DocMeta) => {
+      let full: SavedTab;
+      try {
+        full = await openStoredDocument(doc.kind, doc.url);
+      } catch (err) {
+        console.error("open stored document:", err);
+        full = {
+          kind: doc.kind,
+          format: doc.format,
+          title: doc.title,
+          url: doc.url,
+          source: doc.source,
+          results: [],
+          split: true,
+          splitWidth: 440,
+          zoom: 1,
+        };
+      }
+      applyStoredDoc(tabId, full);
+    },
+    [applyStoredDoc],
+  );
+
+  /** Open a document from the home page's list into its own tab. */
+  const openRecentFromHome = useCallback(
+    (tabId: number, doc: RecentDoc) => {
+      void openStored(tabId, doc);
+    },
+    [openStored],
+  );
+
   /** Open a document from the history column: an open one is brought to
    *  the front; otherwise it opens in the start tab or in a new one. */
   const restoreRecent = useCallback(
-    (doc: RecentDoc) => {
+    (doc: DocMeta) => {
       setAnthologyOpen(false);
       const open = tabsRef.current.find((t) => t.kind === doc.kind && t.url === doc.url);
       if (open) {
@@ -687,28 +735,30 @@ export default function App() {
       }
       const active = tabsRef.current.find((t) => t.id === activeIdRef.current);
       if (active && active.kind === "start") {
-        openRecentDoc(active.id, doc);
+        void openStored(active.id, doc);
         return;
       }
       const tab = makeTab();
       setTabs((ts) => [...ts, tab]);
       setActiveId(tab.id);
-      openRecentDoc(tab.id, doc);
+      void openStored(tab.id, doc);
     },
-    [openRecentDoc],
+    [openStored],
   );
 
-  // Restore the last session once: its tabs and results come back at once,
+  // Restore the open tabs once: their results come from SQLite with them,
   // the documents themselves reload from their URL or path.
   useEffect(() => {
     let cancelled = false;
     const timers: number[] = [];
     let idleHandle: number | null = null;
-    void loadSession().then((saved) => {
+    void loadStartup().then((saved) => {
       if (cancelled) return;
-      if (!saved || saved.tabs.length === 0) {
-        setRecent(saved?.recent ?? []);
-        setFavorites(saved?.favorites ?? []);
+      resultSeq = Math.max(resultSeq, saved.nextResultId);
+      if (saved.tabs.length === 0) {
+        setRecent(saved.recent);
+        setFavorites(saved.favorites);
+        savedLayout.current = JSON.stringify({ tabs: [], active: 0 });
         hydrated.current = true;
         return;
       }
@@ -735,6 +785,16 @@ export default function App() {
       setActiveId(active.id);
       setRecent(saved.recent);
       setFavorites(saved.favorites);
+
+      // The store already holds exactly this state: seed the save snapshots
+      // so restoring does not rewrite every document.
+      for (const tab of restored) {
+        savedDocs.current.set(recentKey(tab), JSON.stringify(savedTabOf(tab)));
+      }
+      savedLayout.current = JSON.stringify({
+        tabs: restored.map((t) => ({ kind: t.kind === "pdf" ? "pdf" : "html", url: t.url })),
+        active: activeIndex,
+      });
 
       const loadOne = (i: number) => {
         const tab = restored[i]!;
@@ -782,9 +842,12 @@ export default function App() {
    *  usage guide is app help, not a document, so it stays out of the list. */
   const recordRecent = useCallback((tab: Tab) => {
     if (tab.kind === "start" || !tab.url || isGuideUrl(tab.url)) return;
+    // Persist the document (results included) and mark it read, so closing
+    // the tab right after this cannot lose the answers it carries.
+    void touchDocument(savedTabOf(tab)).catch((err: Error) => console.error("touch document:", err));
     setRecent((list) => {
-      const entry = recentFromTab(tab);
-      const next = capRecent([entry, ...list.filter((e) => recentKey(e) !== recentKey(entry))]);
+      const entry = recentMetaOf(tab);
+      const next = [entry, ...list.filter((e) => recentKey(e) !== recentKey(entry))].slice(0, 200);
       recentRef.current = next;
       return next;
     });
@@ -795,6 +858,7 @@ export default function App() {
     const key = recentKey(doc);
     // An open document is removed by closing its tab, not from history.
     if (tabsRef.current.some((t) => t.kind !== "start" && t.url && recentKey(t) === key)) return;
+    void forgetDocument(doc).catch((err: Error) => console.error("forget document:", err));
     setRecent((list) => {
       const next = list.filter((e) => recentKey(e) !== key);
       recentRef.current = next;
@@ -811,6 +875,7 @@ export default function App() {
     const existing = favoritesRef.current.find((doc) => recentKey(doc) === key);
     setTagEditor({
       mode: existing ? "edit" : "collect",
+      kind: tab.kind === "pdf" ? "pdf" : "html",
       key,
       title: tab.title || baseName(tab.url),
       url: tab.url,
@@ -823,6 +888,7 @@ export default function App() {
   const editFavoriteTags = useCallback((doc: FavoriteDoc) => {
     setTagEditor({
       mode: "edit",
+      kind: doc.kind,
       key: recentKey(doc),
       title: doc.title || baseName(doc.url),
       url: doc.url,
@@ -843,13 +909,28 @@ export default function App() {
           setTagEditor(null);
           return;
         }
-        const doc = favoriteFromTab(tab, labels);
+        const doc = favoriteMetaOf(tab, labels);
+        const stored = savedTabOf(tab);
+        // Collecting keeps the reading context: write the document first, so
+        // the anthology entry always has a row and its results.
+        void (async () => {
+          try {
+            await saveDocument(stored);
+            savedDocs.current.set(recentKey(tab), JSON.stringify(stored));
+            await addFavorite(doc, labels);
+          } catch (err) {
+            console.error("add favorite:", err);
+          }
+        })();
         setFavorites((list) => {
           const next = [doc, ...list.filter((seen) => recentKey(seen) !== editor.key)];
           favoritesRef.current = next;
           return next;
         });
       } else {
+        void setFavoriteTags({ kind: editor.kind, url: editor.url }, labels).catch((err: Error) =>
+          console.error("set favorite tags:", err),
+        );
         setFavorites((list) => {
           const next = list.map((doc) =>
             recentKey(doc) === editor.key ? { ...doc, tags: labels } : doc,
@@ -868,6 +949,7 @@ export default function App() {
     const tab = tabsRef.current.find((t) => t.id === id);
     if (!tab) return;
     const key = recentKey(tab);
+    void removeFavoriteDoc(tab).catch((err: Error) => console.error("remove favorite:", err));
     setFavorites((list) => {
       const next = list.filter((doc) => recentKey(doc) !== key);
       favoritesRef.current = next;
@@ -878,6 +960,7 @@ export default function App() {
   /** Take a document out of the anthology. */
   const removeFavorite = useCallback((doc: FavoriteDoc) => {
     const key = recentKey(doc);
+    void removeFavoriteDoc(doc).catch((err: Error) => console.error("remove favorite:", err));
     setFavorites((list) => {
       const next = list.filter((e) => recentKey(e) !== key);
       favoritesRef.current = next;
@@ -886,15 +969,11 @@ export default function App() {
   }, []);
 
   /** Open a collected document and put the anthology away, so the reader
-   *  lands in the document rather than on the list. The history entry for
-   *  the same document, if any, carries the later reading context; the
-   *  favorite's own snapshot is the fallback. */
+   *  lands in the document rather than on the list. */
   const openFavorite = useCallback(
     (doc: FavoriteDoc) => {
       setAnthologyOpen(false);
-      const key = recentKey(doc);
-      const latest = recentRef.current.find((entry) => recentKey(entry) === key);
-      restoreRecent(latest ?? recentFromFavorite(doc));
+      restoreRecent(doc);
     },
     [restoreRecent],
   );
@@ -922,31 +1001,64 @@ export default function App() {
     prevActiveId.current = activeId;
   }, [activeId, recordRecent]);
 
-  // Save the session as it changes; the delay keeps a streaming answer from
-  // writing the file on every token.
+  /** Write the open documents that changed since their last snapshot, then
+   *  the tab layout. A document's row holds its results, so this is the only
+   *  place results are persisted; unchanged tabs are skipped. */
+  const persistOpenTabs = useCallback(async () => {
+    const current = tabsRef.current.filter(
+      (t) => t.kind !== "start" && t.url && !isGuideUrl(t.url),
+    );
+    const snapshots = savedDocs.current;
+    for (const tab of current) {
+      const stored = savedTabOf(tab);
+      const key = recentKey(tab);
+      const signature = JSON.stringify(stored);
+      if (snapshots.get(key) === signature) continue;
+      try {
+        await saveDocument(stored);
+        snapshots.set(key, signature);
+      } catch (err) {
+        console.error("save document:", err);
+      }
+    }
+    const live = new Set(current.map(recentKey));
+    for (const key of [...snapshots.keys()]) {
+      if (!live.has(key)) snapshots.delete(key);
+    }
+    const index = current.findIndex((t) => t.id === activeIdRef.current);
+    const layout = {
+      tabs: current.map((t) => ({ kind: t.kind === "pdf" ? "pdf" : "html", url: t.url })),
+      active: index < 0 ? 0 : index,
+    };
+    const signature = JSON.stringify(layout);
+    if (signature === savedLayout.current) return;
+    try {
+      await saveOpenTabs(layout.tabs, layout.active);
+      savedLayout.current = signature;
+    } catch (err) {
+      console.error("save open tabs:", err);
+    }
+  }, []);
+
+  // Save the open documents as they change; the delay keeps a streaming
+  // answer from writing to the database on every token.
   useEffect(() => {
     if (!hydrated.current) return;
-    const timer = window.setTimeout(
-      () => saveSession(sessionFrom(tabs, activeId, recent, favorites)),
-      400,
-    );
+    const timer = window.setTimeout(() => {
+      void persistOpenTabs();
+    }, 500);
     return () => window.clearTimeout(timer);
-  }, [tabs, activeId, recent, favorites]);
+  }, [tabs, activeId, persistOpenTabs]);
 
   // One last save when the window goes away, for a change made in the last
   // few hundred milliseconds.
   useEffect(() => {
     const flush = () => {
-      if (hydrated.current) {
-        saveSession(
-          sessionFrom(tabsRef.current, activeIdRef.current, recentRef.current, favoritesRef.current),
-          true,
-        );
-      }
+      if (hydrated.current) void persistOpenTabs();
     };
     window.addEventListener("pagehide", flush);
     return () => window.removeEventListener("pagehide", flush);
-  }, []);
+  }, [persistOpenTabs]);
 
   /** Stream one result into its card (or one of its turns), from its
    *  starter promise. */
@@ -1444,7 +1556,7 @@ export default function App() {
               onOpenFile={openDocument}
               recent={recent}
               openKeys={openKeys}
-              onOpenRecent={openRecentDoc}
+              onOpenRecent={openRecentFromHome}
               onRemoveRecent={removeRecent}
               onAction={runAction}
               onDocumentAction={runDocumentAction}
@@ -2053,7 +2165,7 @@ function StartView({
                     <span className={styles.recentKind}>{kindLabel(doc)}</span>
                     <span className={styles.recentName}>{doc.title || doc.url}</span>
                     <span className={styles.recentMeta}>
-                      {doc.results.length > 0 ? `${doc.results.length} 条 · ` : ""}
+                      {doc.resultCount > 0 ? `${doc.resultCount} 条 · ` : ""}
                       {timeAgo(doc.updatedAt)}
                     </span>
                   </button>
@@ -2180,7 +2292,7 @@ function HistoryPanel({
                     {open && <span className={styles.historyOpenDot} title="已在标签页中打开" />}
                   </span>
                   <span className={styles.historyMeta}>
-                    {doc.results.length > 0 ? `${doc.results.length} 条结果 · ` : ""}
+                    {doc.resultCount > 0 ? `${doc.resultCount} 条结果 · ` : ""}
                     {timeAgo(doc.updatedAt)}
                   </span>
                 </button>
@@ -2413,7 +2525,7 @@ function AnthologyPage({
                           <span className={styles.anthologyText}>
                             <span className={styles.anthologyName}>{doc.title || baseName(doc.url)}</span>
                             <span className={styles.anthologyMeta}>
-                              {doc.results.length > 0 ? `${doc.results.length} 条结果 · ` : ""}
+                              {doc.resultCount > 0 ? `${doc.resultCount} 条结果 · ` : ""}
                               {doc.source === "file" ? "本地文件" : safeHost(doc.url)}
                               {` · 收藏于 ${timeAgo(doc.favoritedAt)}`}
                               {open ? " · 已在标签页中打开" : ""}

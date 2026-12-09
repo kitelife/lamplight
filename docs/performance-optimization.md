@@ -211,8 +211,16 @@ PDF 按页增量建立 mark，避免每页遍历全部结果。
   `favorites` 三份。`Session.Save` 在 Go 侧还会 `json.Valid` 全量解析一次
   （`internal/app/session.go:53`），与前端 `JSON.stringify` 叠加。超过 16MB
   后保存失败只打 console（`saveSession` 静默），用户会丢会话。
-  → 已修（P1-3）：recent 上限 200、仅最近 20 条保留 results、去重、
-  序列化延迟到空闲；16MB 静默失败仍在（尚未加用户提示）。
+  → 已修（P1-3）：会话改为 SQLite（`history.db`，文档存储见
+  `internal/app/session.go`），每个文档一行，`results` 只在该行的 JSON 列里
+  保存一份，不再有 `tabs`/`recent`/`favorites` 三份副本。启动时只读取标签页
+  结果、最近 200 条历史元数据和收藏元数据；打开文档时才从对应行取 results。
+  写入按文档增量进行，布局/流式更新只改变化的行，`updated_at` 只在真正阅读
+  时前移，不会打乱历史顺序。旧 `session.json` 首次启动时自动迁移并改名为
+  `.migrated`；16MB 上限只用于这条一次性导入路径。前端 dev 模式用
+  localStorage 实现同一 API。
+- **历史顺序**：同一毫秒内的两次写入曾让 `updated_at` 相同，历史顺序取决于
+  插入顺序。→ 已修：阅读时间戳严格递增，查询再以 `id` 兜底。
 - **渲染进程**：每次动态页渲染新建并销毁一个隐藏窗口；可考虑复用渲染窗口池。
 
 ---
@@ -226,7 +234,7 @@ PDF 按页增量建立 mark，避免每页遍历全部结果。
 | P0-3 | PDF 改 loopback URL + canvas 虚拟化 + zoom 去抖 | `internal/app/local.go`、`internal/app/docs.go`、`src/pdf-view.tsx` | 峰值内存降一个量级，缩放顺滑 | 中 |
 | P1-1 | 页面抓取/渲染缓存 + `htmlTitle` 优化 | `internal/app/docs.go`、`internal/app/render.go` | 重复打开接近瞬时 | 中 |
 | P1-2 | 启动恢复串行化/活动优先 | `src/app.tsx` | 首屏更快 | 低 |
-| P1-3 | 会话 recent 上限/去重/异步保存 | `src/session.ts`、`src/app.tsx`、`internal/app/session.go` | 修正确性隐患 + 降低写盘开销 | 低 |
+| P1-3 | 会话改 SQLite：按文档存一行、启动只取元数据、写入增量 | `src/session.ts`、`src/history.ts`、`src/app.tsx`、`internal/app/session.go` | 修正确性隐患 + 降低内存与写盘开销 | 中 |
 | P1-4 | 标记批量重建 | `src/selection.ts`、`src/html-view.tsx`、`src/pdf-view.tsx` | 长文档恢复/切换更顺 | 中 |
 | P2-1 | KaTeX/设置面板按需加载、manualChunks | `vite.config.ts`、`src/rich-text.ts`、`src/app.tsx` | 首屏体积下降 | 低 |
 | P2-2 | EPUB 流式读取、缓存字节预算 | `internal/app/epub.go` | 大书峰值内存与磁盘可控 | 中 |
@@ -238,8 +246,10 @@ PDF 按页增量建立 mark，避免每页遍历全部结果。
   对比改前/改后。
 - PDF：同一 100MB 文件打开后的进程 RSS、滚动 100 页后的 canvas 数量与 RSS、
   缩放时掉帧。
-- 会话：构造 500 条 recent + 多结果，测量 `session.json` 大小与保存耗时，
-  确认不再静默失败。
+- 会话：构造 500 条 recent + 多结果，测量 `history.db` 大小、启动载荷大小与
+  单次按文档保存耗时，确认启动内存不随历史总量增长。
+- 迁移：用旧 `session.json` 启动一次，确认文档、结果、收藏标签齐全，
+  原文件改名为 `.migrated`。
 - 启动：10 个标签恢复的首屏时间与峰值内存。
 
 ---
@@ -255,8 +265,9 @@ PDF 按页增量建立 mark，避免每页遍历全部结果。
   `bufferedFile` 隐藏 `*os.File` 具体类型以强制走普通 copy 路径
 - [x] P1-1 页面缓存（内存 LRU + 10 分钟 TTL，按 URL 命中；未做手动刷新）+ `htmlTitle` 原地扫描
 - [x] P1-2 恢复顺序（活动标签优先，其余空闲后串行加载）
-- [x] P1-3 会话体积（recent 上限 200、仅最近 20 条保留 results、
-  去重、序列化延迟到空闲）
+- [x] P1-3 会话改为 SQLite（每文档一行，results 随行保存；启动只加载标签页
+  结果、最近 200 条历史与收藏元数据，打开文档时再取结果；旧 `session.json`
+  一次性迁移；前端写入串行、按文档增量保存）
 - [x] P1-4 标记批量重建（单次建文本索引，批量匹配后逆序写入）
 - [x] P2-1 设置/收藏标签对话框按需加载；KaTeX 改为首次使用时动态加载
   （`src/katex-runtime.ts`，含样式注入），Mermaid 的 KaTeX 解析器拆到

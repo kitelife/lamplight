@@ -273,21 +273,78 @@ export const Settings = {
 } as const;
 
 /**
- * Session stores the reader's last session — the open documents and their
- * results — so the app opens where it left off. The payload is the
- * frontend's own JSON: this service only keeps it safe.
+ * Session stores the reader's documents, their results and the anthology in
+ * SQLite, one row per document. The page asks for the open tabs and the
+ * latest history at startup, loads a document's results when it opens one,
+ * and writes a document back as it changes, so memory follows what is open
+ * rather than the whole history.
  */
 export const Session = {
-  /** Load returns the stored session, "" when there is none. */
+  /** AddFavorite collects a document, replacing any labels it already had. */
+  addFavorite(kind: string, url: string, tagsJSON: string): Promise<void> {
+    return call("Session.AddFavorite", kind, url, tagsJSON);
+  },
+  /**
+   * Forget takes a document out of the history. A document kept in the
+   * anthology stays, with its results, so opening it later still works.
+   */
+  forget(kind: string, url: string): Promise<void> {
+    return call("Session.Forget", kind, url);
+  },
+  /**
+   * Load returns the startup payload: the open tabs with their results, the
+   * latest history as metadata, the anthology, and the next result id.
+   */
   load(): Promise<string> {
     return call("Session.Load");
   },
   /**
-   * Save stores the session, replacing the previous one. The write goes to a
-   * temporary file first, so a crash never leaves half a session.
+   * Open returns one document with its results, for a history entry or an
+   * anthology item the page is about to open.
+   */
+  open(kind: string, url: string): Promise<string> {
+    return call("Session.Open", kind, url);
+  },
+  /**
+   * RemoveFavorite takes a document out of the anthology. A document no longer
+   * in the history either is deleted, results and all.
+   */
+  removeFavorite(kind: string, url: string): Promise<void> {
+    return call("Session.RemoveFavorite", kind, url);
+  },
+  /**
+   * Save imports a legacy session.json payload, replacing everything stored.
+   * The page no longer calls it; it stays for migrating a session written by an
+   * older build and for tests that seed a starting state.
    */
   save(data: string): Promise<void> {
     return call("Session.Save", data);
+  },
+  /**
+   * SaveDocument stores a document's metadata and its results, without making
+   * it newer in the history: layout and streamed answers change often, and
+   * only a real read may move a document up the list.
+   */
+  saveDocument(data: string): Promise<void> {
+    return call("Session.SaveDocument", data);
+  },
+  /**
+   * SaveOpenTabs records the tab order and the active tab. It is metadata only:
+   * each tab's document and results are saved separately.
+   */
+  saveOpenTabs(data: string): Promise<void> {
+    return call("Session.SaveOpenTabs", data);
+  },
+  /** SetFavoriteTags replaces the labels of a collected document. */
+  setFavoriteTags(kind: string, url: string, tagsJSON: string): Promise<void> {
+    return call("Session.SetFavoriteTags", kind, url, tagsJSON);
+  },
+  /**
+   * TouchDocument stores a document and marks it as read just now, moving it to
+   * the top of the history.
+   */
+  touchDocument(data: string): Promise<void> {
+    return call("Session.TouchDocument", data);
   },
 } as const;
 
