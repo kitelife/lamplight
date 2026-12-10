@@ -14,6 +14,11 @@ export interface Config {
   /** Proxy is how the reader's page requests reach the web. */
   proxy: ProxyConfig;
   /**
+   * ModelProxy is how the model's API requests reach the net: "on" sends
+   * them through the page proxy, "off" sends them out directly.
+   */
+  modelProxy: string;
+  /**
    * ExpandResults shows every reading-assistant block in full at first
    * sight; false keeps them folded until the reader opens them.
    */
@@ -116,17 +121,21 @@ export interface Message {
   content: string;
 }
 
-/** Provider is one Anthropic-compatible LLM service. */
+/**
+ * Provider is one LLM service: an Anthropic-compatible Messages API or a
+ * Grok (xAI) Responses API.
+ */
 export interface Provider {
   name: string;
   baseUrl: string;
   token: string;
   model: string;
+  protocol: string;
 }
 
 /**
- * ProxyConfig selects how page requests reach the web. It applies to the
- * reader's own fetches, not to the model's requests.
+ * ProxyConfig selects how page requests reach the web. The model's API
+ * requests follow it too when Config.ModelProxy is on.
  */
 export interface ProxyConfig {
   /** Mode is "system", "none" or "manual". */
@@ -219,8 +228,9 @@ export const Docs = {
 } as const;
 
 /**
- * LLM answers through an Anthropic-compatible message API or, when the
- * logoscode engine is selected, the local logoscode CLI.
+ * LLM answers through an Anthropic-compatible message API, a Grok (xAI)
+ * Responses API or, when the logoscode engine is selected, the local
+ * logoscode CLI.
  */
 export const LLM = {
   /**

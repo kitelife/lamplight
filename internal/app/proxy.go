@@ -17,8 +17,8 @@ const (
 	proxyManual = "manual"
 )
 
-// ProxyConfig selects how page requests reach the web. It applies to the
-// reader's own fetches, not to the model's requests.
+// ProxyConfig selects how page requests reach the web. The model's API
+// requests follow it too when Config.ModelProxy is on.
 type ProxyConfig struct {
 	// Mode is "system", "none" or "manual".
 	Mode string `json:"mode"`
@@ -82,32 +82,35 @@ func proxyKey(p ProxyConfig) string {
 	return p.Mode + "|" + p.URL + "|" + p.Bypass
 }
 
-// proxyTransport returns a transport for p. A manual proxy whose URL no
-// longer parses falls back to the system's, as a broken setting should not
-// stop the reader from opening pages.
-func proxyTransport(p ProxyConfig) *http.Transport {
+// proxyFunc returns the http.Transport's Proxy for p. A manual proxy whose
+// URL no longer parses falls back to the system's, as a broken setting
+// should not stop the reader from reaching the net.
+func proxyFunc(p ProxyConfig) func(*http.Request) (*url.URL, error) {
 	switch normalizeProxy(p).Mode {
 	case proxyNone:
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.Proxy = nil
-		return t
+		return func(*http.Request) (*url.URL, error) { return nil, nil }
 	case proxyManual:
 		u, err := parseProxyURL(p.URL)
 		if err != nil {
 			break
 		}
 		bypass := splitBypass(p.Bypass)
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.Proxy = func(req *http.Request) (*url.URL, error) {
+		return func(req *http.Request) (*url.URL, error) {
 			host := req.URL.Hostname()
 			if isLoopbackHost(host) || bypassedHost(host, bypass) {
 				return nil, nil
 			}
 			return u, nil
 		}
-		return t
 	}
-	return netproxy.Transport().Clone()
+	return netproxy.Proxy
+}
+
+// proxyTransport returns a transport for p.
+func proxyTransport(p ProxyConfig) *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = proxyFunc(p)
+	return t
 }
 
 // splitBypass splits a bypass list into lowercase host suffixes.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -60,9 +61,9 @@ func TestAnthropicCompleteStreams(t *testing.T) {
 	defer srv.Close()
 
 	var deltas []string
-	err := anthropicComplete(context.Background(), srv.Client(), Provider{
+	err := anthropicCompleteMessages(context.Background(), srv.Client(), Provider{
 		BaseURL: srv.URL, Token: "tok", Model: "m",
-	}, "sys", "user", func(s string) error {
+	}, "sys", []Message{{Role: "user", Content: "user"}}, func(s string) error {
 		deltas = append(deltas, s)
 		return nil
 	})
@@ -103,9 +104,9 @@ func TestAnthropicCompleteV1Base(t *testing.T) {
 	defer srv.Close()
 
 	var sb strings.Builder
-	err := anthropicComplete(context.Background(), srv.Client(), Provider{
+	err := anthropicCompleteMessages(context.Background(), srv.Client(), Provider{
 		BaseURL: srv.URL + "/v1", Token: "tok", Model: "m",
-	}, "sys", "user", func(s string) error {
+	}, "sys", []Message{{Role: "user", Content: "user"}}, func(s string) error {
 		sb.WriteString(s)
 		return nil
 	})
@@ -124,9 +125,9 @@ func TestAnthropicCompleteAPIError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	err := anthropicComplete(context.Background(), srv.Client(), Provider{
+	err := anthropicCompleteMessages(context.Background(), srv.Client(), Provider{
 		BaseURL: srv.URL, Token: "tok", Model: "m",
-	}, "sys", "user", func(string) error { return nil })
+	}, "sys", []Message{{Role: "user", Content: "user"}}, func(string) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "max_tokens is required") {
 		t.Fatalf("err = %v, want API error with message", err)
 	}
@@ -141,9 +142,9 @@ func TestAnthropicCompleteStreamError(t *testing.T) {
 	defer srv.Close()
 
 	var got []string
-	err := anthropicComplete(context.Background(), srv.Client(), Provider{
+	err := anthropicCompleteMessages(context.Background(), srv.Client(), Provider{
 		BaseURL: srv.URL, Token: "tok", Model: "m",
-	}, "sys", "user", func(s string) error {
+	}, "sys", []Message{{Role: "user", Content: "user"}}, func(s string) error {
 		got = append(got, s)
 		return nil
 	})
@@ -197,9 +198,9 @@ func TestAnthropicCompleteCancel(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	err := anthropicComplete(ctx, srv.Client(), Provider{
+	err := anthropicCompleteMessages(ctx, srv.Client(), Provider{
 		BaseURL: srv.URL, Token: "tok", Model: "m",
-	}, "sys", "user", func(string) error { return nil })
+	}, "sys", []Message{{Role: "user", Content: "user"}}, func(string) error { return nil })
 	if err == nil {
 		t.Fatal("want context error")
 	}
@@ -526,5 +527,218 @@ fi
 	}
 	if got.String() != "node-env-clear" {
 		t.Fatalf("child env = %q, want NODE unset", got.String())
+	}
+}
+
+// grokSSEBody is a Responses API stream: a reasoning summary that must stay
+// hidden, three answer deltas, and the closing event.
+const grokSSEBody = `event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","delta":"thinking aloud"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"Hello"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":", "}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"world!"}
+
+event: response.completed
+data: {"type":"response.completed","response":{"status":"completed"}}
+`
+
+func TestGrokCompleteStreams(t *testing.T) {
+	var gotPath, auth, apiKey string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		auth = r.Header.Get("Authorization")
+		apiKey = r.Header.Get("x-api-key")
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, grokSSEBody)
+	}))
+	defer srv.Close()
+
+	var deltas []string
+	err := grokCompleteMessages(context.Background(), srv.Client(), Provider{
+		BaseURL: srv.URL, Token: "tok", Model: "m",
+	}, "sys", []Message{{Role: "user", Content: "user"}}, func(s string) error {
+		deltas = append(deltas, s)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("grokCompleteMessages: %v", err)
+	}
+	// The reasoning summary must stay hidden; only the answer deltas count.
+	if got := strings.Join(deltas, ""); got != "Hello, world!" {
+		t.Fatalf("deltas = %q, want %q", got, "Hello, world!")
+	}
+	if gotPath != "/v1/responses" {
+		t.Fatalf("path = %q, want /v1/responses", gotPath)
+	}
+	if auth != "Bearer tok" {
+		t.Fatalf("Authorization = %q, want Bearer tok", auth)
+	}
+	if apiKey != "" {
+		t.Fatalf("x-api-key = %q, want none", apiKey)
+	}
+}
+
+func TestResponsesURL(t *testing.T) {
+	cases := map[string]string{
+		"https://api.x.ai":              "https://api.x.ai/v1/responses",
+		"https://api.x.ai/":             "https://api.x.ai/v1/responses",
+		"https://api.x.ai/v1":           "https://api.x.ai/v1/responses",
+		"https://api.x.ai/v1/":          "https://api.x.ai/v1/responses",
+		"https://api.x.ai/v1/responses": "https://api.x.ai/v1/responses",
+	}
+	for base, want := range cases {
+		if got := responsesURL(base); got != want {
+			t.Errorf("responsesURL(%q) = %q, want %q", base, got, want)
+		}
+	}
+}
+
+func TestGrokCompleteAPIError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"error":{"message":"API key not found"}}`)
+	}))
+	defer srv.Close()
+
+	err := grokCompleteMessages(context.Background(), srv.Client(), Provider{
+		BaseURL: srv.URL, Token: "tok", Model: "m",
+	}, "sys", []Message{{Role: "user", Content: "user"}}, func(string) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "API key not found") {
+		t.Fatalf("err = %v, want API error with message", err)
+	}
+}
+
+func TestGrokCompleteStreamError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n"+
+			"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"message\":\"overloaded\"}}}\n\n")
+	}))
+	defer srv.Close()
+
+	var got []string
+	err := grokCompleteMessages(context.Background(), srv.Client(), Provider{
+		BaseURL: srv.URL, Token: "tok", Model: "m",
+	}, "sys", []Message{{Role: "user", Content: "user"}}, func(s string) error {
+		got = append(got, s)
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "overloaded") {
+		t.Fatalf("err = %v, want overloaded error", err)
+	}
+	if len(got) != 1 || got[0] != "Hi" {
+		t.Fatalf("deltas = %v", got)
+	}
+}
+
+func TestGrokCompleteMessagesSendsInput(t *testing.T) {
+	var body []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, grokSSEBody)
+	}))
+	defer srv.Close()
+
+	err := grokCompleteMessages(context.Background(), srv.Client(), Provider{
+		BaseURL: srv.URL, Token: "tok", Model: "m",
+	}, "sys", []Message{
+		{Role: "user", Content: "why?"},
+		{Role: "assistant", Content: "because"},
+		{Role: "user", Content: "and?"},
+	}, func(string) error { return nil })
+	if err != nil {
+		t.Fatalf("grokCompleteMessages: %v", err)
+	}
+	var req struct {
+		Input []map[string]string `json:"input"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	// The system prompt opens the input; the turns follow in order.
+	if len(req.Input) != 4 {
+		t.Fatalf("input = %v, want 4 entries", req.Input)
+	}
+	for i, role := range []string{"system", "user", "assistant", "user"} {
+		if req.Input[i]["role"] != role {
+			t.Errorf("input[%d].role = %q, want %q", i, req.Input[i]["role"], role)
+		}
+	}
+	if req.Input[0]["content"] != "sys" {
+		t.Errorf("input[0].content = %q", req.Input[0]["content"])
+	}
+	// The reader keeps its data local, so the service must not store it.
+	if !strings.Contains(string(body), `"store":false`) {
+		t.Errorf("body lacks store:false: %s", body)
+	}
+	if !strings.Contains(string(body), `"stream":true`) {
+		t.Errorf("body lacks stream:true: %s", body)
+	}
+}
+
+func TestCompleteEndToEndGrok(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, grokSSEBody)
+	}))
+	defer srv.Close()
+
+	s := newTestSettings(Config{Providers: []Provider{{
+		Name: "grok", BaseURL: srv.URL, Token: "tok", Model: "m", Protocol: ProtocolGrok,
+	}}, ActiveIndex: 0})
+	llm := &LLM{settings: s, client: srv.Client()}
+
+	var got []string
+	if err := llm.complete(context.Background(), "sys", "user", func(s string) error {
+		got = append(got, s)
+		return nil
+	}); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if strings.Join(got, "") != "Hello, world!" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestLLMTransportFollowsModelProxy(t *testing.T) {
+	// The model's requests follow the page proxy when ModelProxy is on and
+	// go direct when it is off. The decision is made per request, so a
+	// change of the settings applies without rebuilding the client.
+	s := newTestSettings(Config{
+		ModelProxy: ModelProxyOn,
+		Proxy:      ProxyConfig{Mode: proxyManual, URL: "http://127.0.0.1:7890"},
+	})
+	l := newLLM(s)
+	tr := l.client.Transport.(*http.Transport)
+	req := httptest.NewRequest("GET", "https://api.x.ai/v1/responses", nil)
+
+	u, err := tr.Proxy(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u == nil || u.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("proxy = %v, want the page proxy", u)
+	}
+
+	s.mu.Lock()
+	s.cfg.ModelProxy = ModelProxyOff
+	s.mu.Unlock()
+	if u, err := tr.Proxy(req); err != nil || u != nil {
+		t.Fatalf("off should go direct, got proxy %v, err %v", u, err)
+	}
+
+	s.mu.Lock()
+	s.cfg.ModelProxy = ModelProxyOn
+	s.cfg.Proxy = ProxyConfig{Mode: proxyNone}
+	s.mu.Unlock()
+	if u, err := tr.Proxy(req); err != nil || u != nil {
+		t.Fatalf("page proxy none should go direct, got proxy %v, err %v", u, err)
 	}
 }

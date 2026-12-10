@@ -73,8 +73,9 @@ func TestManualProxyTransport(t *testing.T) {
 
 func TestNoProxyTransport(t *testing.T) {
 	tr := proxyTransport(ProxyConfig{Mode: proxyNone})
-	if tr.Proxy != nil {
-		t.Fatal("none mode should leave no proxy function")
+	req := httptest.NewRequest("GET", "https://example.com/article", nil)
+	if u, err := tr.Proxy(req); err != nil || u != nil {
+		t.Fatalf("none mode should go direct, got proxy %v, err %v", u, err)
 	}
 }
 

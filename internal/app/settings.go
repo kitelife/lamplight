@@ -12,12 +12,31 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// Provider is one Anthropic-compatible LLM service.
+// Provider is one LLM service: an Anthropic-compatible Messages API or a
+// Grok (xAI) Responses API.
 type Provider struct {
-	Name    string `json:"name"`
-	BaseURL string `json:"baseUrl"`
-	Token   string `json:"token"`
-	Model   string `json:"model"`
+	Name     string `json:"name"`
+	BaseURL  string `json:"baseUrl"`
+	Token    string `json:"token"`
+	Model    string `json:"model"`
+	Protocol string `json:"protocol"`
+}
+
+// How a provider's requests are shaped on the wire.
+const (
+	// ProtocolAnthropic is the Anthropic Messages API, POST {base}/v1/messages.
+	ProtocolAnthropic = "anthropic"
+	// ProtocolGrok is the Grok (xAI) Responses API, POST {base}/v1/responses.
+	ProtocolGrok = "grok"
+)
+
+// normalizeProtocol maps an unknown or empty protocol to the Anthropic one,
+// so a hand-edited or old settings file keeps working.
+func normalizeProtocol(protocol string) string {
+	if strings.TrimSpace(protocol) == ProtocolGrok {
+		return ProtocolGrok
+	}
+	return ProtocolAnthropic
 }
 
 // Where translations and answers come from.
@@ -49,6 +68,9 @@ type Config struct {
 	ActiveIndex int             `json:"activeIndex"`
 	// Proxy is how the reader's page requests reach the web.
 	Proxy ProxyConfig `json:"proxy"`
+	// ModelProxy is how the model's API requests reach the net: "on" sends
+	// them through the page proxy, "off" sends them out directly.
+	ModelProxy string `json:"modelProxy"`
 	// ExpandResults shows every reading-assistant block in full at first
 	// sight; false keeps them folded until the reader opens them.
 	ExpandResults bool `json:"expandResults"`
@@ -203,6 +225,7 @@ func defaultConfig() Config {
 		},
 		ActiveIndex:    0,
 		Proxy:          ProxyConfig{Mode: proxySystem},
+		ModelProxy:     ModelProxyOn,
 		ResultFontSize: defaultResultFontSize,
 		DocFontSize:    defaultDocFontSize,
 		DocWidth:       defaultDocWidth,
@@ -267,6 +290,23 @@ func normalizeEngine(engine string) string {
 	return EngineProvider
 }
 
+// Whether the model's API requests go through the page proxy.
+const (
+	// ModelProxyOn routes the model's requests through the page proxy.
+	ModelProxyOn = "on"
+	// ModelProxyOff sends the model's requests out directly.
+	ModelProxyOff = "off"
+)
+
+// normalizeModelProxy maps anything but "off" to "on", so a missing or
+// hand-broken setting keeps the model's requests going through the proxy.
+func normalizeModelProxy(modelProxy string) string {
+	if strings.TrimSpace(modelProxy) == ModelProxyOff {
+		return ModelProxyOff
+	}
+	return ModelProxyOn
+}
+
 // Settings stores and serves the application configuration.
 type Settings struct {
 	mu   sync.Mutex
@@ -306,11 +346,15 @@ func (s *Settings) load() error {
 		s.cfg.Logoscode.Command = strings.TrimSpace(s.cfg.Logoscode.Command)
 		s.cfg.Logoscode.Model = strings.TrimSpace(s.cfg.Logoscode.Model)
 		s.cfg.Logoscode.ExtraArgs = strings.TrimSpace(s.cfg.Logoscode.ExtraArgs)
+		for i := range s.cfg.Providers {
+			s.cfg.Providers[i].Protocol = normalizeProtocol(s.cfg.Providers[i].Protocol)
+		}
 		// A logoscode-only configuration carries no providers on purpose.
 		if s.cfg.Engine == EngineProvider && len(s.cfg.Providers) == 0 {
 			s.cfg = defaultConfig()
 		}
 		s.cfg.Proxy = normalizeProxy(s.cfg.Proxy)
+		s.cfg.ModelProxy = normalizeModelProxy(s.cfg.ModelProxy)
 		normalizeResultType(&s.cfg)
 		normalizeDocFontSize(&s.cfg)
 		normalizeDocWidth(&s.cfg)
@@ -341,6 +385,9 @@ func (s *Settings) Save(cfg Config) error {
 	cfg.Logoscode.Command = strings.TrimSpace(cfg.Logoscode.Command)
 	cfg.Logoscode.Model = strings.TrimSpace(cfg.Logoscode.Model)
 	cfg.Logoscode.ExtraArgs = strings.TrimSpace(cfg.Logoscode.ExtraArgs)
+	for i := range cfg.Providers {
+		cfg.Providers[i].Protocol = normalizeProtocol(cfg.Providers[i].Protocol)
+	}
 	if cfg.Engine == EngineProvider && len(cfg.Providers) == 0 {
 		return errors.New("至少需要一个服务商")
 	}
@@ -348,6 +395,7 @@ func (s *Settings) Save(cfg Config) error {
 		cfg.ActiveIndex = 0
 	}
 	cfg.Proxy = normalizeProxy(cfg.Proxy)
+	cfg.ModelProxy = normalizeModelProxy(cfg.ModelProxy)
 	normalizeResultType(&cfg)
 	normalizeDocFontSize(&cfg)
 	normalizeDocWidth(&cfg)

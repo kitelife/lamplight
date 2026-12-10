@@ -78,9 +78,9 @@
 
 ### 模型自由，数据留在本地
 
-- 支持任意 **Anthropic Messages API** 兼容服务：Base URL、Token、Model 自己填
+- 支持任意 **Anthropic Messages API** 兼容服务，以及 **Grok**（xAI Responses API）：接口格式、Base URL、Token、Model 自己填
 - 可以配置多个 Provider 一键切换，也可以改用本机的 **logoscode** CLI 作为引擎
-- 页面请求的代理支持系统 / HTTP / HTTPS / SOCKS5 与绕过列表（模型请求不走这个代理）
+- 网络代理支持系统 / HTTP / HTTPS / SOCKS5 与绕过列表；模型请求默认走同一套代理，可关闭改为直连
 - 没有账号体系，没有遥测。设置、会话、渲染缓存都保存在本机；只有在你触发翻译或提问时，选中的文字才会发送给你自己配置的模型服务
 
 ### 桌面应用该有的样子
@@ -115,10 +115,10 @@
 
 | 模式 | 适合谁 | 需要填写 |
 | --- | --- | --- |
-| **Provider**（默认） | 使用任何 Anthropic 兼容 API | 名称、Base URL、Token、Model |
+| **Provider**（默认） | Anthropic 兼容 API 或 Grok（xAI） | 名称、接口格式、Base URL、Token、Model |
 | **logoscode** | 本机已安装 logoscode CLI | 命令路径（留空自动查找）、模型、额外参数 |
 
-Base URL 填到域名、`/v1` 或完整的 `/v1/messages` 都可以，应用会自动补全。配置保存在 `~/Library/Application Support/青灯伴读/settings.json`。
+接口格式选 **Anthropic（Messages API）** 或 **Grok（Responses API）**。Grok 的配置示例：Base URL `https://api.x.ai/v1`、Model `grok-4.7`，Token 在 [console.x.ai](https://console.x.ai) 生成。Base URL 填到域名、`/v1` 或完整路径（`/v1/messages`、`/v1/responses`）都可以，应用会自动补全。配置保存在 `~/Library/Application Support/青灯伴读/settings.json`。
 
 ## 本地开发
 

@@ -23,7 +23,15 @@ interface Props {
   onSave: (cfg: Config) => void;
 }
 
-const emptyProvider = (): Provider => ({ name: "", baseUrl: "https://api.anthropic.com", token: "", model: "" });
+const emptyProvider = (): Provider => ({ name: "", baseUrl: "https://api.anthropic.com", token: "", model: "", protocol: "anthropic" });
+
+/** The wire protocols a provider may speak, with the base URL each defaults to. */
+const PROTOCOLS = [
+  { value: "anthropic", label: "Anthropic（Messages API）", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", token: "sk-…" },
+  { value: "grok", label: "Grok（Responses API）", baseUrl: "https://api.x.ai/v1", model: "grok-4.7", token: "xai-…" },
+] as const;
+
+const protocolInfo = (value: string) => PROTOCOLS.find((p) => p.value === value) ?? PROTOCOLS[0];
 
 const systemProxy = (): Config["proxy"] => ({ mode: "system", url: "", bypass: "" });
 
@@ -35,6 +43,7 @@ const emptyDraft = (): Config => ({
   providers: [],
   activeIndex: 0,
   proxy: systemProxy(),
+  modelProxy: "on",
   expandResults: false,
   resultFont: "",
   resultFontFallback: "",
@@ -70,8 +79,10 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
     setDraft({
       ...config,
       engine: config.engine === "logoscode" ? "logoscode" : "provider",
+      providers: config.providers.map((p) => ({ ...p, protocol: protocolInfo(p.protocol).value })),
       logoscode: { ...emptyLogoscode(), ...config.logoscode },
       proxy: config.proxy ?? systemProxy(),
+      modelProxy: config.modelProxy === "off" ? "off" : "on",
       expandResults: config.expandResults === true,
       resultFont: config.resultFont ?? "",
       resultFontFallback: config.resultFontFallback ?? "",
@@ -418,10 +429,34 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
                     </span>
                   </div>
                   <div className={styles.providerGrid}>
-                    <Input label="名称" value={p.name} placeholder="如 Anthropic / Kimi / GLM" onChange={(e) => setProvider(i, { name: e.target.value })} />
-                    <Input label="Base URL" value={p.baseUrl} placeholder="https://api.anthropic.com" onChange={(e) => setProvider(i, { baseUrl: e.target.value })} />
-                    <Input label="API Token" value={p.token} type="password" placeholder="sk-…" onChange={(e) => setProvider(i, { token: e.target.value })} />
-                    <Input label="Model" value={p.model} placeholder="claude-sonnet-4-5" onChange={(e) => setProvider(i, { model: e.target.value })} />
+                    <Input label="名称" value={p.name} placeholder="如 Anthropic / Grok / Kimi" onChange={(e) => setProvider(i, { name: e.target.value })} />
+                    <label className={styles.proxyMode}>
+                      <span className={styles.proxyModeLabel}>接口格式</span>
+                      <select
+                        className={styles.proxySelect}
+                        value={protocolInfo(p.protocol).value}
+                        onChange={(e) => {
+                          const protocol = e.target.value;
+                          const patch: Partial<Provider> = { protocol };
+                          // Carry the base URL over to the new protocol when
+                          // it still holds another protocol's default, so the
+                          // switch cannot leave a stale address behind.
+                          if (!p.baseUrl.trim() || PROTOCOLS.some((o) => o.baseUrl === p.baseUrl.trim())) {
+                            patch.baseUrl = protocolInfo(protocol).baseUrl;
+                          }
+                          setProvider(i, patch);
+                        }}
+                      >
+                        {PROTOCOLS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <Input label="Base URL" value={p.baseUrl} placeholder={protocolInfo(p.protocol).baseUrl} onChange={(e) => setProvider(i, { baseUrl: e.target.value })} />
+                    <Input label="API Token" value={p.token} type="password" placeholder={protocolInfo(p.protocol).token} onChange={(e) => setProvider(i, { token: e.target.value })} />
+                    <Input label="Model" value={p.model} placeholder={protocolInfo(p.protocol).model} onChange={(e) => setProvider(i, { model: e.target.value })} />
                   </div>
                 </div>
               ))}
@@ -592,8 +627,8 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
 
         <section className={styles.proxySection}>
           <div className={styles.proxyHead}>
-            <h3 className={styles.proxyTitle}>网页代理</h3>
-            <p className={styles.proxyHint}>仅影响网页抓取，不影响模型请求。需要 JS 渲染的页面在 macOS 14 及以上同样生效。</p>
+            <h3 className={styles.proxyTitle}>网络代理</h3>
+            <p className={styles.proxyHint}>网页抓取走这里配置的代理；模型请求是否同样走它，由下方的「模型代理」决定。需要 JS 渲染的页面在 macOS 14 及以上同样生效。</p>
           </div>
           <div className={styles.proxyGrid}>
             <label className={styles.proxyMode}>
@@ -625,6 +660,17 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
               </>
             )}
           </div>
+          <label className={styles.toggleRow}>
+            <input
+              type="checkbox"
+              checked={draft.modelProxy !== "off"}
+              onChange={(e) => setDraft((d) => ({ ...d, modelProxy: e.target.checked ? "on" : "off" }))}
+            />
+            <span className={styles.toggleText}>
+              <span className={styles.engineOptionTitle}>模型代理</span>
+              <span className={styles.engineOptionHint}>翻译与问答的模型请求也使用上面的代理配置；关闭后模型请求直连，不经过任何代理（logoscode 引擎不适用）</span>
+            </span>
+          </label>
           {error && <p className={styles.proxyError}>{error}</p>}
         </section>
 

@@ -139,3 +139,41 @@ func TestNormalizeMarkColor(t *testing.T) {
 		t.Fatalf("default mark color = %q, want empty", got)
 	}
 }
+
+func TestNormalizeProtocol(t *testing.T) {
+	for in, want := range map[string]string{
+		"":          ProtocolAnthropic,
+		"  ":        ProtocolAnthropic,
+		"anthropic": ProtocolAnthropic,
+		" grok ":    ProtocolGrok,
+		"Anthropic": ProtocolAnthropic,
+		"chatgpt":   ProtocolAnthropic,
+		"<script>":  ProtocolAnthropic,
+	} {
+		if got := normalizeProtocol(in); got != want {
+			t.Fatalf("normalizeProtocol(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNormalizeModelProxy(t *testing.T) {
+	// Anything but "off" keeps the model's requests on the proxy, so a
+	// missing or hand-broken setting cannot cut them off.
+	for in, want := range map[string]string{
+		"":         ModelProxyOn,
+		"  ":       ModelProxyOn,
+		"on":       ModelProxyOn,
+		" off ":    ModelProxyOff,
+		"off":      ModelProxyOff,
+		"On":       ModelProxyOn,
+		"direct":   ModelProxyOn,
+		"<script>": ModelProxyOn,
+	} {
+		if got := normalizeModelProxy(in); got != want {
+			t.Fatalf("normalizeModelProxy(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := defaultConfig().ModelProxy; got != ModelProxyOn {
+		t.Fatalf("default model proxy = %q, want %q", got, ModelProxyOn)
+	}
+}

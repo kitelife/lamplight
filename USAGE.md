@@ -54,14 +54,15 @@ bun run dev:web    # 仅启动前端（浏览器调试，使用 mock 数据）
    - 代码块在「soft」高亮主题下会改用所选主题的语法配色；显式选择 okaidia / github 时保持原样
 2. **划选标记**：选择用**颜色块**或**下划线**标出翻译 / 提问选中的原文，颜色可跟随当前主题，也可从预设色中挑选或自定义
    - 该设置对 HTML、Markdown、EPUB 与 PDF 文档一致生效，修改后已打开的文档会立即跟随变化
-3. **Provider 模式**（默认）：配置任意 Anthropic 兼容服务
-   - 字段：名称、Base URL、API Token、Model
+3. **Provider 模式**（默认）：配置 Anthropic 兼容服务或 Grok（xAI）
+   - 字段：名称、接口格式、Base URL、API Token、Model
+   - 接口格式：**Anthropic（Messages API）** 或 **Grok（Responses API）**；Grok 示例——Base URL `https://api.x.ai/v1`、Model `grok-4.7`、Token 在 [console.x.ai](https://console.x.ai) 生成
    - 支持添加多个服务商，**一键切换**当前生效的 Provider
 4. **logoscode 模式**：改用本地 logoscode CLI 作为引擎，可指定命令路径、模型和额外参数（如 `--attach http://localhost:4096`，会追加到 `logoscode run` 之后）
 5. **文档阅读**：设置 Markdown、EPUB 文档以及 HTML 阅读模式正文使用的字体、回退字体和字号（12–30px），以及 Markdown / HTML 阅读模式的正文宽度（600–1800px）；修改后已打开的文档会立即跟随变化，PDF 文档不受影响
 6. **阅读助手**：设置内容块默认展开或折叠，以及内容块的正文字体、回退字体和字号
    - 字体列表来自系统已安装字体；正文字体优先，缺失字符（如中文）自动使用回退字体，便于英文和中文分别选字体
-7. **代理**：支持系统代理 / HTTP / SOCKS5，可配置绕过列表（用于页面请求）
+7. **网络代理**：网页抓取支持系统代理 / HTTP / SOCKS5，可配置绕过列表；「模型代理」开关控制翻译与问答的模型请求是否走同一套代理配置，关闭后模型请求直连（logoscode 引擎不适用）
 
 配置持久化在用户数据目录 `settings.json`。
 

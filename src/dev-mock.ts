@@ -195,10 +195,11 @@ export function mockConfig(): Config {
     engine: "provider",
     logoscode: { command: "", model: "", extraArgs: "" },
     providers: [
-      { name: "Mock Provider", baseUrl: "https://mock.local", token: "mock", model: "mock-model" },
+      { name: "Mock Provider", baseUrl: "https://mock.local", token: "mock", model: "mock-model", protocol: "anthropic" },
     ],
     activeIndex: 0,
     proxy: { mode: "system", url: "", bypass: "" },
+    modelProxy: "on",
     expandResults: false,
     resultFont: "",
     resultFontFallback: "",

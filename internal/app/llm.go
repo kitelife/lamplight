@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,20 +19,33 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/netproxy"
 )
 
-// LLM answers through an Anthropic-compatible message API or, when the
-// logoscode engine is selected, the local logoscode CLI.
+// LLM answers through an Anthropic-compatible message API, a Grok (xAI)
+// Responses API or, when the logoscode engine is selected, the local
+// logoscode CLI.
 type LLM struct {
 	settings *Settings
 	client   *http.Client
 }
 
 func newLLM(s *Settings) *LLM {
-	// Follow the system's proxy settings, as browsers do.
-	transport := netproxy.Transport()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSHandshakeTimeout = 15 * time.Second
+	// The proxy is decided per request, so a change of the settings applies
+	// to the requests that follow without rebuilding the client. Model
+	// requests follow the page proxy when ModelProxy is on and go out
+	// directly when it is off.
+	transport.Proxy = func(req *http.Request) (*url.URL, error) {
+		cfg, err := s.Get()
+		if err != nil {
+			return nil, err
+		}
+		if normalizeModelProxy(cfg.ModelProxy) == ModelProxyOff {
+			return nil, nil
+		}
+		return proxyFunc(cfg.Proxy)(req)
+	}
 	return &LLM{
 		settings: s,
 		client:   &http.Client{Timeout: 5 * time.Minute, Transport: transport},
@@ -99,7 +113,7 @@ func (l *LLM) Ask(ctx context.Context, history []Message, out *mygo.Channel[stri
 	if err != nil {
 		return err
 	}
-	return anthropicCompleteMessages(ctx, l.client, p, system, msgs, out.Send)
+	return providerCompleteMessages(ctx, l.client, p, system, msgs, out.Send)
 }
 
 // conversationPrompt folds an ask conversation into one logoscode message,
@@ -385,13 +399,14 @@ func (l *LLM) completeText(ctx context.Context, system, user string, out *mygo.C
 	return l.complete(ctx, system, user, out.Send)
 }
 
-// complete posts one streaming Messages API request and sends the text deltas.
+// complete posts one streaming request with a single user turn and sends the
+// text deltas.
 func (l *LLM) complete(ctx context.Context, system, user string, send func(string) error) error {
 	p, err := l.settings.active()
 	if err != nil {
 		return err
 	}
-	return anthropicComplete(ctx, l.client, p, system, user, send)
+	return providerCompleteMessages(ctx, l.client, p, system, []Message{{Role: "user", Content: user}}, send)
 }
 
 // messagesURL joins a provider's base URL with the Messages API path,
@@ -407,6 +422,19 @@ func messagesURL(base string) string {
 	return base + "/v1/messages"
 }
 
+// responsesURL joins a provider's base URL with the Responses API path,
+// tolerating bases that already end in /v1.
+func responsesURL(base string) string {
+	base = strings.TrimSuffix(strings.TrimSpace(base), "/")
+	if strings.HasSuffix(base, "/v1/responses") {
+		return base
+	}
+	if strings.HasSuffix(base, "/v1") {
+		return base + "/responses"
+	}
+	return base + "/v1/responses"
+}
+
 // anthropicEvent is one event of the Messages API stream.
 type anthropicEvent struct {
 	Type  string `json:"type"`
@@ -417,19 +445,6 @@ type anthropicEvent struct {
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
-}
-
-// anthropicComplete posts one streaming Messages API request with a single
-// user turn to p and hands every text delta to send. It returns on the
-// first error.
-func anthropicComplete(
-	ctx context.Context,
-	client *http.Client,
-	p Provider,
-	system, user string,
-	send func(string) error,
-) error {
-	return anthropicCompleteMessages(ctx, client, p, system, []Message{{Role: "user", Content: user}}, send)
 }
 
 // The page is woken by every value a Channel sends, so forwarding each token
@@ -597,16 +612,7 @@ func anthropicCompleteMessages(
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-		var e struct {
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(msg, &e) == nil && e.Error.Message != "" {
-			return fmt.Errorf("API 错误 (%s): %s", resp.Status, e.Error.Message)
-		}
-		return fmt.Errorf("API 错误 (%s): %s", resp.Status, strings.TrimSpace(string(msg)))
+		return apiError(resp)
 	}
 
 	batch := newDeltaBatcher(send)
@@ -642,4 +648,145 @@ func anthropicCompleteMessages(
 		return fmt.Errorf("读取响应流失败: %w", err)
 	}
 	return batch.Close()
+}
+
+// apiError turns a non-OK response into an error carrying the service's own
+// message when the body carries one, and the raw body otherwise.
+func apiError(resp *http.Response) error {
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(msg, &e) == nil && e.Error.Message != "" {
+		return fmt.Errorf("API 错误 (%s): %s", resp.Status, e.Error.Message)
+	}
+	return fmt.Errorf("API 错误 (%s): %s", resp.Status, strings.TrimSpace(string(msg)))
+}
+
+// grokEvent is one event of the Responses API stream. A delta event carries
+// its text in Delta; the closing events carry the whole response instead,
+// including the error that stopped it.
+type grokEvent struct {
+	Type  string `json:"type"`
+	Delta string `json:"delta"`
+	// Error is the failure of a standalone "error" event.
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+	// Response is the whole response the closing events carry.
+	Response *struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	} `json:"response"`
+}
+
+// grokCompleteMessages posts one streaming Responses API request for a whole
+// conversation to p and hands every text delta to send. Reasoning summaries
+// are skipped: the prompts ask the model not to show its thinking. It
+// returns on the first error.
+func grokCompleteMessages(
+	ctx context.Context,
+	client *http.Client,
+	p Provider,
+	system string,
+	msgs []Message,
+	send func(string) error,
+) error {
+	input := make([]map[string]string, 0, len(msgs)+1)
+	input = append(input, map[string]string{"role": "system", "content": system})
+	for _, m := range msgs {
+		input = append(input, map[string]string{"role": m.Role, "content": m.Content})
+	}
+	body, err := json.Marshal(map[string]any{
+		"model":  p.Model,
+		"stream": true,
+		// The reader keeps its data local; ask the service not to keep the
+		// conversation for later retrieval either.
+		"store": false,
+		"input": input,
+	})
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, responsesURL(p.BaseURL), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+p.Token)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return apiError(resp)
+	}
+
+	batch := newDeltaBatcher(send)
+	defer batch.Close()
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if data, ok := strings.CutPrefix(line, "data:"); ok {
+			var ev grokEvent
+			if json.Unmarshal([]byte(strings.TrimSpace(data)), &ev) != nil {
+				continue
+			}
+			switch ev.Type {
+			case "response.output_text.delta":
+				if ev.Delta != "" {
+					if err := batch.Add(ev.Delta); err != nil {
+						return err // the page stopped listening
+					}
+				}
+			case "response.completed":
+				return batch.Close()
+			case "response.incomplete", "response.failed":
+				_ = batch.Close()
+				if ev.Response != nil && ev.Response.Error != nil && ev.Response.Error.Message != "" {
+					return errors.New(ev.Response.Error.Message)
+				}
+				return errors.New("Grok 响应未完成")
+			case "error":
+				if ev.Error != nil {
+					_ = batch.Close()
+					return errors.New(ev.Error.Message)
+				}
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("读取响应流失败: %w", err)
+	}
+	return batch.Close()
+}
+
+// providerCompleteMessages posts one streaming request for a whole
+// conversation to p in the wire format its protocol speaks, and hands every
+// text delta to send.
+func providerCompleteMessages(
+	ctx context.Context,
+	client *http.Client,
+	p Provider,
+	system string,
+	msgs []Message,
+	send func(string) error,
+) error {
+	if normalizeProtocol(p.Protocol) == ProtocolGrok {
+		return grokCompleteMessages(ctx, client, p, system, msgs, send)
+	}
+	return anthropicCompleteMessages(ctx, client, p, system, msgs, send)
 }
