@@ -280,6 +280,11 @@ func TestAskPromptsGuideDiagrams(t *testing.T) {
 			}
 		}
 	}
+	// A continued whole-body translation brings its image markers, so the
+	// follow-up conversation keeps them too.
+	if !strings.Contains(systems[0], "%%LP-IMG-") {
+		t.Errorf("Ask prompt lacks image marker rules: %s", systems[0])
+	}
 }
 
 func TestTranslatePromptsPreserveMarkup(t *testing.T) {
@@ -310,7 +315,7 @@ func TestTranslatePromptsPreserveMarkup(t *testing.T) {
 	}))
 	out := &mygo.Channel[string]{}
 	selection := "## Title\n\n**bold** and *italic* with `code`."
-	document := "## Title\n\n- first\n- second"
+	document := "## Title\n\n%%LP-IMG-1%%\n\n- first\n- second"
 	if err := l.Translate(context.Background(), selection, "context", out); err != nil {
 		t.Fatalf("Translate: %v", err)
 	}
@@ -330,6 +335,10 @@ func TestTranslatePromptsPreserveMarkup(t *testing.T) {
 	// The e2e mock recognizes whole-document translations by this phrase.
 	if !strings.Contains(systems[1], "main article body") {
 		t.Errorf("document prompt lacks %q: %s", "main article body", systems[1])
+	}
+	// A whole-body translation keeps the pictures' markers at their places.
+	if !strings.Contains(systems[1], "%%LP-IMG-") {
+		t.Errorf("document prompt lacks image marker rules: %s", systems[1])
 	}
 	if len(users) != 2 {
 		t.Fatalf("user turns = %d, want 2", len(users))

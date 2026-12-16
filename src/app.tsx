@@ -52,7 +52,7 @@ import { DEFAULT_DOC_FONT_SIZE, clampDocFontSize } from "@/doc-font";
 import { applyTheme, normalizeTheme, type Appearance, type ThemeId } from "@/theme";
 import { applyMarkStyle } from "@/mark-style";
 import { clampZoom } from "@/zoom";
-import type { ResultItem, ResultTurn, Tab } from "@/types";
+import type { DocImage, ResultItem, ResultTurn, Tab } from "@/types";
 import styles from "./app.module.css";
 // The usage guide is the same file the repository documents in, bundled as
 // text so it stays in step with the app.
@@ -1259,9 +1259,10 @@ export default function App() {
 
   /** Translate or ask about the whole document: the model receives the
    *  captured body and finds the main article itself. There is no selection
-   *  range, so these results carry no mark. */
+   *  range, so these results carry no mark. A translation's markup keeps the
+   *  body's pictures at their markers, and the card keeps the pictures. */
   const runDocumentAction = useCallback(
-    (tabId: number, kind: "translate" | "ask", text: string, prompt?: string, markup?: string) => {
+    (tabId: number, kind: "translate" | "ask", text: string, prompt?: string, markup?: string, images?: DocImage[]) => {
       const body = text.trim();
       if (!body) return;
       const id = resultSeq++;
@@ -1270,6 +1271,7 @@ export default function App() {
         kind,
         sourceText: body,
         sourceMarkup: kind === "translate" ? markup || undefined : undefined,
+        images: kind === "translate" ? images : undefined,
         prompt,
         content: "",
         status: "streaming",
@@ -1932,7 +1934,7 @@ interface TabContentProps {
   onOpenRecent: (tabId: number, doc: RecentDoc) => void;
   onRemoveRecent: (doc: RecentDoc) => void;
   onAction: (tabId: number, kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) => void;
-  onDocumentAction: (tabId: number, kind: "translate" | "ask", text: string, prompt?: string, markup?: string) => void;
+  onDocumentAction: (tabId: number, kind: "translate" | "ask", text: string, prompt?: string, markup?: string, images?: DocImage[]) => void;
   onFollowup: (tabId: number, resultId: number, prompt: string) => void;
   onRemoveResult: (tabId: number, id: number) => void;
   onClearResults: (tabId: number) => void;
@@ -1951,8 +1953,8 @@ const TabContent = memo(function TabContent(props: TabContentProps) {
   const showBackToTop = tab.kind !== "start" && scrolledDown && !tab.loading && !tab.loadError;
   const action = (kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) =>
     props.onAction(tab.id, kind, text, doc, range, prompt);
-  const docAction = (kind: "translate" | "ask", text: string, prompt?: string, markup?: string) =>
-    props.onDocumentAction(tab.id, kind, text, prompt, markup);
+  const docAction = (kind: "translate" | "ask", text: string, prompt?: string, markup?: string, images?: DocImage[]) =>
+    props.onDocumentAction(tab.id, kind, text, prompt, markup, images);
 
   return (
     <section className={styles.tabContent + (props.visible ? "" : " " + styles.hidden)}>
@@ -2048,6 +2050,7 @@ const TabContent = memo(function TabContent(props: TabContentProps) {
                 <div className={styles.resultsWrap} style={{ width: tab.splitWidth }}>
                   <ResultsPanel
                     results={tab.results}
+                    imageBase={tab.htmlBase}
                     expandByDefault={props.expandResults}
                     focus={props.focusedResult}
                     resultFont={props.resultFont}

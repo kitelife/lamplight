@@ -13,7 +13,9 @@
  * KaTeX's and mermaid's output is generated here, not by the model, so it
  * is safe by construction. An SVG diagram — inline or in a ```svg fence —
  * is shown as an <img> of a data: URL, which renders it in the browser's
- * isolated image context (see svg-embed).
+ * isolated image context (see svg-embed). The %%LP-IMG-n%% markers a
+ * whole-body translation carries for the document's pictures are drawn the
+ * same safe way, from the pictures that rode along with the source.
  */
 import { marked } from "marked";
 import { cleanStraySpacing } from "@/html-clean";
@@ -21,6 +23,7 @@ import { loadKatex, loadedKatex } from "@/katex-runtime";
 import { emphasisTokenizer } from "@/markdown-emphasis";
 import { mathExtensions } from "@/markdown-math";
 import { renderSvgSource, svgImg } from "@/svg-embed";
+import type { DocImage } from "@/types";
 
 /** The URL schemes a link may use. */
 const SAFE_URL = /^(?:https?:|mailto:)/i;
@@ -268,6 +271,39 @@ function replacePlaceholders(html: string): string {
     });
 }
 
+/** docImageHtml draws one picture of the document body. It joins the HTML
+ *  after sanitizing (like the math and mermaid placeholders), so it must be
+ *  safe by construction: an <img> of a checked URL, or a drawing through
+ *  its isolated data: URL. A relative src resolves against the base the
+ *  document is read with, so a local document's picture still loads after
+ *  the document is served anew. */
+function docImageHtml(image: DocImage, base?: string): string {
+  if (image.kind === "svg") return renderSvgSource(image.src) ?? "";
+  let src = (image.src ?? "").trim().replace(/[\t\n\r]/g, "");
+  // An empty base (a document still loading) falls back to the base the
+  // picture was taken with.
+  const against = base || image.base || "";
+  if (src && against) {
+    try {
+      src = new URL(src, against).toString();
+    } catch {
+      /* a src that resolves against nothing stays as written */
+    }
+  }
+  if (!/^(?:https?:|data:image\/)/i.test(src)) return "";
+  return `<img src="${escapeHtml(src)}" alt="${escapeHtml(image.alt ?? "")}">`;
+}
+
+/** replaceImageMarkers swaps the markers a whole-body translation kept for
+ *  the pictures the body showed at those places. A marker with no picture —
+ *  one the model invented or renumbered — leaves. */
+function replaceImageMarkers(html: string, images?: DocImage[], base?: string): string {
+  return html.replace(/%%LP-IMG-(\d+)%%/g, (_whole, n: string) => {
+    const image = images?.[Number(n) - 1];
+    return image ? docImageHtml(image, base) : "";
+  });
+}
+
 /** The markup that can make the Markdown parser collect a formula, so the
  *  math runtime can load before the parse begins. */
 const MAY_HAVE_MATH = /[$\\]|```[ \t]*(?:latex|tex|math|katex)\b/i;
@@ -275,16 +311,22 @@ const MAY_HAVE_MATH = /[$\\]|```[ \t]*(?:latex|tex|math|katex)\b/i;
 /** renderRichNow renders synchronously when no math runtime is needed, which
  *  is the common case and keeps a card from flashing its Markdown source
  *  while the async path settles. It returns null when the text holds a
- *  formula but KaTeX has not loaded yet. */
-export function renderRichNow(text: string): string | null {
+ *  formula but KaTeX has not loaded yet. images draws the markers a
+ *  whole-body translation kept, against the base the document is read
+ *  with. */
+export function renderRichNow(text: string, images?: DocImage[], imageBase?: string): string | null {
   if (!text) return "";
-  if (detectFormat(text) === "html") return sanitizeHtmlFragment(text);
+  if (detectFormat(text) === "html") return replaceImageMarkers(sanitizeHtmlFragment(text), images, imageBase);
   if (MAY_HAVE_MATH.test(text) && !loadedKatex()) return null;
   mathStore.length = 0;
   mermaidStore.length = 0;
   svgStore.length = 0;
   const html = marked.parse(text, { async: false, gfm: true, breaks: true });
-  return replacePlaceholders(sanitizeHtmlFragment(typeof html === "string" ? html : ""));
+  return replaceImageMarkers(
+    replacePlaceholders(sanitizeHtmlFragment(typeof html === "string" ? html : "")),
+    images,
+    imageBase,
+  );
 }
 
 /** renderRich renders an Ask answer as safe HTML, whatever format it came
@@ -293,7 +335,7 @@ export function renderRichNow(text: string): string | null {
  *  this small take in stride. KaTeX is loaded first when the text may hold
  *  a formula: after that await the parse and replacement run synchronously,
  *  so two renders cannot interleave their collected formulas. */
-export async function renderRich(text: string): Promise<string> {
+export async function renderRich(text: string, images?: DocImage[], imageBase?: string): Promise<string> {
   if (MAY_HAVE_MATH.test(text) && detectFormat(text) !== "html") await loadKatex();
-  return renderRichNow(text) ?? "";
+  return renderRichNow(text, images, imageBase) ?? "";
 }

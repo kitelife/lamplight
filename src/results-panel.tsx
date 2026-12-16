@@ -7,11 +7,14 @@ import { flattenForeignObjects, normalizeMermaidMath } from "@/mermaid-math";
 import { repairMermaid } from "@/mermaid-source";
 import { renderRich, renderRichNow } from "@/rich-text";
 import { highlightCodeBlocks } from "@/prism";
-import type { ResultItem } from "@/types";
+import type { DocImage, ResultItem } from "@/types";
 import styles from "./app.module.css";
 
 interface Props {
   results: ResultItem[];
+  /** The base the document is read with; the pictures a whole-body
+   *  translation kept resolve their srcs against it. */
+  imageBase?: string;
   /** Show every card open on first sight; false folds them. */
   expandByDefault: boolean;
   /** Bring this card into view and open it; a new signal carries a new ts. */
@@ -40,6 +43,7 @@ interface Props {
 /** The right pane: one card per translation, answer or note. */
 export const ResultsPanel = memo(function ResultsPanel({
   results,
+  imageBase,
   expandByDefault,
   focus,
   resultFont,
@@ -162,6 +166,7 @@ export const ResultsPanel = memo(function ResultsPanel({
           <ResultCard
             key={r.id}
             result={r}
+            imageBase={imageBase}
             index={i + 1}
             defaultExpanded={expandByDefault}
             bulk={bulk}
@@ -217,6 +222,7 @@ const KIND_LABEL: Record<ResultItem["kind"], string> = { translate: "翻译", as
 
 const ResultCard = memo(function ResultCard({
   result,
+  imageBase,
   index,
   defaultExpanded,
   bulk,
@@ -230,6 +236,8 @@ const ResultCard = memo(function ResultCard({
   followupEnabled,
 }: {
   result: ResultItem;
+  /** The base the document is read with; kept pictures resolve against it. */
+  imageBase?: string;
   index: number;
   /** Whether the body starts open when the card first mounts. */
   defaultExpanded: boolean;
@@ -379,6 +387,8 @@ const ResultCard = memo(function ResultCard({
                 id={`card-${result.id}`}
                 content={result.content}
                 streaming={result.status === "streaming"}
+                images={result.images}
+                imageBase={imageBase}
                 onOpenLink={onOpenLink}
               />
             ) : (
@@ -401,6 +411,8 @@ const ResultCard = memo(function ResultCard({
                     id={`turn-${result.id}-${i}`}
                     content={turn.content}
                     streaming={turn.status === "streaming"}
+                    images={result.images}
+                    imageBase={imageBase}
                     onOpenLink={onOpenLink}
                   />
                 )}
@@ -441,12 +453,18 @@ function RichAnswer({
   id,
   content,
   streaming,
+  images,
+  imageBase,
   onOpenLink,
 }: {
   id: string;
   content: string;
   /** Whether the answer is still arriving. */
   streaming?: boolean;
+  /** The pictures the body showed at the markers the content carries. */
+  images?: DocImage[];
+  /** The base those pictures' srcs resolve against. */
+  imageBase?: string;
   onOpenLink?: (url: string) => void;
 }) {
   // The rich HTML lags a streaming answer by at most one interval; the final
@@ -479,14 +497,14 @@ function RichAnswer({
   // cancels the older render before its result lands. The initial value is
   // rendered synchronously when it needs no math, so a card does not flash
   // its Markdown source on the first paint.
-  const [rich, setRich] = useState(() => renderRichNow(content) ?? "");
+  const [rich, setRich] = useState(() => renderRichNow(content, images, imageBase) ?? "");
   useEffect(() => {
     if (!rendered) {
       setRich("");
       return;
     }
     let cancelled = false;
-    renderRich(rendered).then(
+    renderRich(rendered, images, imageBase).then(
       (html) => {
         if (!cancelled) setRich(html);
       },
@@ -499,7 +517,7 @@ function RichAnswer({
     return () => {
       cancelled = true;
     };
-  }, [rendered]);
+  }, [rendered, images, imageBase]);
 
   // Code blocks light up once the stream settles: a delta rerender
   // replaces the DOM under this div, so Prism runs after the text stops

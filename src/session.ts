@@ -91,6 +91,9 @@ function persistedResult(r: ResultItem): ResultItem {
     sourceText: r.sourceText,
     sourceMarkup: r.scope === "document" ? undefined : r.sourceMarkup,
     contextText: r.contextText,
+    // The pictures stay with the result: its content carries their markers,
+    // and a reopened card must still know which picture is which.
+    images: r.images,
     prompt: r.prompt,
     content: r.content,
     status: r.status === "streaming" ? "done" : r.status,

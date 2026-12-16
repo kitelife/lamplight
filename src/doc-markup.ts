@@ -7,12 +7,18 @@
  * layer has no semantic markup, so its paragraphs are rebuilt from the
  * geometry of the selected lines.
  *
+ * A whole-body translation also keeps the body's pictures: each becomes a
+ * %%LP-IMG-n%% marker at its place in the markup, and the picture itself
+ * rides along, so the model can carry the marker into its translation and
+ * the result card draws the picture where the marker lands.
+ *
  * The converter is deliberately small: it knows the block and inline tags a
  * reader meets in articles, Markdown, EPUB and rendered formulas, and falls
  * back to unwrapped text for anything else. It never mutates the live DOM.
  */
 import { DOC_TEXT_LIMIT } from "@/doc-text";
 import { pdfSelectionParagraphs } from "@/paragraph";
+import type { DocImage } from "@/types";
 
 /** How much Markdown a selection may send. */
 const SELECTION_LIMIT = 20000;
@@ -162,8 +168,59 @@ function katexMarkup(el: Element): string {
   return display ? `\n\n$$\n${tex}\n$$\n\n` : `$${tex}$`;
 }
 
+/** elTag reads an element's tag uppercased: an <svg> keeps its lowercase
+ *  tag name, unlike HTML's. */
+function elTag(el: Element): string {
+  return el.tagName.toUpperCase();
+}
+
+/** imageSource reads the picture an element stands for: an <img>'s src as
+ *  its document wrote it (the result resolves it against the document's
+ *  base again), or an <svg>'s own source. Returns null when the element
+ *  shows no picture a card can draw. */
+function imageSource(el: Element, ctx: MarkupContext): DocImage | null {
+  if (elTag(el) === "IMG") {
+    const img = el as HTMLImageElement;
+    const src =
+      (img.getAttribute("src") ?? "").trim() ||
+      (img.getAttribute("data-src") ?? "").trim() ||
+      img.currentSrc ||
+      "";
+    if (!src) return null;
+    const alt = (img.getAttribute("alt") ?? "").trim();
+    return { kind: "img", src, base: ctx.doc.baseURI, alt: alt || undefined };
+  }
+  const svg = elTag(el) === "SVG" ? el : el.querySelector("svg");
+  if (!svg) return null;
+  return { kind: "svg", src: svg.outerHTML };
+}
+
+/** imageRef stands a picture in for its place in the markup: the model
+ *  keeps the marker and the result card draws the picture there. It claims
+ *  an <img>, an <svg>, or a rendered mermaid or Graphviz diagram, whose
+ *  drawing is a picture even though its labels are not reading text.
+ *  Returns null for elements that are not one, or for a diagram whose
+ *  source is still all it shows. Without a collector the marker is "" and
+ *  the picture is left out. */
+function imageRef(el: Element, ctx: MarkupContext): string | null {
+  const tag = elTag(el);
+  const isImage = tag === "IMG" || tag === "SVG";
+  const diagram = el.classList.contains("lpMermaid") || el.hasAttribute("data-lp-graphviz");
+  if (!isImage && !diagram) return null;
+  if (!ctx.images || isHidden(el)) return diagram ? null : "";
+  // A callout's icon is a glyph, not a drawing.
+  if (tag === "SVG" && el.classList.contains("lpCalloutIcon")) return "";
+  const image = imageSource(el, ctx);
+  if (!image) return diagram ? null : "";
+  // Spaces keep the marker a word of its own: a token the model copies
+  // whole rather than one run into its neighbors.
+  return ` %%LP-IMG-${ctx.images.push(image)}%% `;
+}
+
 /** inlineMarkdown renders one inline element. */
 function inlineMarkdown(el: Element, ctx: MarkupContext): string {
+  const image = imageRef(el, ctx);
+  if (image !== null) return image;
   if (isSkipped(el) || isHidden(el)) return "";
   if (el.classList.contains("katex") || el.classList.contains("katex-display")) {
     return katexMarkup(el);
@@ -212,6 +269,9 @@ function inlineContent(el: Element, ctx: MarkupContext): string {
 
 interface MarkupContext {
   doc: Document;
+  /** Where the body's pictures collect, one per marker. A context without
+   *  it (a selection) leaves the pictures out. */
+  images?: DocImage[];
 }
 
 /** A list item's marker, indented by how deeply its list nests. */
@@ -407,6 +467,11 @@ function nodesMarkdown(nodes: Node[], ctx: MarkupContext): string {
     }
     if (node.nodeType !== Node.ELEMENT_NODE) continue;
     const el = node as Element;
+    const image = imageRef(el, ctx);
+    if (image !== null) {
+      if (image) run += image;
+      continue;
+    }
     if (isSkipped(el) || isHidden(el)) continue;
     const block = blockOf(el, ctx);
     if (block !== null) {
@@ -683,15 +748,25 @@ export function selectionMarkup(range: Range): string {
   }
 }
 
+/** What a whole-body translation keeps of the document: the body's markup,
+ *  with a %%LP-IMG-n%% marker where each picture sat, and the pictures
+ *  themselves in marker order. */
+export interface DocMarkup {
+  markup: string;
+  images: DocImage[];
+}
+
 /**
  * documentMarkup renders a whole document's main body as Markdown. The
  * model still decides which part is the article; this only gives it the
  * headings, emphasis, lists and other structure a translator must keep.
+ * The body's pictures ride along, each at its marker.
  */
-export function documentMarkup(doc: Document | null | undefined): string {
+export function documentMarkup(doc: Document | null | undefined): DocMarkup {
+  const none: DocMarkup = { markup: "", images: [] };
   try {
     const body = doc?.body;
-    if (!body) return "";
+    if (!body) return none;
     const bodyText = textOf(body);
     let root: Element = body;
     // A <main> or <article> that holds most of the page is the article; one
@@ -710,12 +785,14 @@ export function documentMarkup(doc: Document | null | undefined): string {
     }
     // Read the live tree: the serializer only reads, and a stylesheet's
     // display:none must hide its text here as it hides it on screen.
-    let md = nodesMarkdown(Array.from(root.childNodes), { doc }).trim();
-    if (!md) return "";
-    // One loose paragraph is no richer than the plain text already sent.
-    if (!hasSemantic(root) && !md.includes("\n\n")) return "";
-    return capMarkup(normalizeMarkup(md), DOC_TEXT_LIMIT);
+    const images: DocImage[] = [];
+    let md = nodesMarkdown(Array.from(root.childNodes), { doc, images }).trim();
+    if (!md) return none;
+    // One loose paragraph is no richer than the plain text already sent —
+    // unless its pictures came along.
+    if (images.length === 0 && !hasSemantic(root) && !md.includes("\n\n")) return none;
+    return { markup: capMarkup(normalizeMarkup(md), DOC_TEXT_LIMIT), images };
   } catch {
-    return "";
+    return none;
   }
 }

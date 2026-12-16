@@ -11,11 +11,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -78,6 +81,22 @@ setTimeout(function () {
 </body>
 </html>`
 
+// e2ePicArticle carries pictures in its body: a picture file and an inline
+// drawing, each of which a whole-body translation keeps at its marker.
+const e2ePicArticle = `<!doctype html>
+<html>
+<head><title>E2E Pictures</title></head>
+<body>
+<h1>E2E Pictures</h1>
+<p id="target">A paragraph with a picture beside it.</p>
+<img src="/pic.png" alt="A picture">
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="16" fill="#8b7cf8"/></svg>
+</body>
+</html>`
+
+// markerRE finds the image markers a whole-body translation carries.
+var markerRE = regexp.MustCompile(`%%LP-IMG-\d+%%`)
+
 // e2eSSE wraps text into one SSE stream.
 func e2eSSE(text string) string {
 	return "event: message_start\ndata: {\"type\":\"message_start\"}\n\n" +
@@ -92,9 +111,18 @@ func TestMain(m *testing.M) {
 	}
 
 	articles := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/pic.png" {
+			w.Header().Set("Content-Type", "image/png")
+			_ = png.Encode(w, image.NewRGBA(image.Rect(0, 0, 2, 2)))
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if r.URL.Path == "/js" {
 			io.WriteString(w, e2eJSArticle)
+			return
+		}
+		if r.URL.Path == "/pic" {
+			io.WriteString(w, e2ePicArticle)
 			return
 		}
 		io.WriteString(w, e2eArticle)
@@ -113,10 +141,24 @@ func TestMain(m *testing.M) {
 		llmBodyMu.Unlock()
 		if !strings.Contains(string(body), "Question or instruction") && !strings.Contains(string(body), "Question:") {
 			// A whole-document translation answers in Markdown, to prove the
-			// card renders it instead of showing the source.
+			// card renders it instead of showing the source. It keeps the
+			// pictures' markers where the document text had them, so the card
+			// must draw each picture at its marker.
 			if strings.Contains(string(body), "main article body") {
+				var docReq struct {
+					Messages []map[string]string `json:"messages"`
+				}
+				_ = json.Unmarshal(body, &docReq)
+				docText := ""
+				if len(docReq.Messages) > 0 {
+					docText = docReq.Messages[0]["content"]
+				}
+				pictures := ""
+				if markers := strings.Join(markerRE.FindAllString(docText, -1), " "); markers != "" {
+					pictures = "\n\n" + markers
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				io.WriteString(w, e2eSSE("**正文**翻译：\n\n- 第一段\n- 第二段\n\n公式 $$c^2 = a^2 + b^2$$"))
+				io.WriteString(w, e2eSSE("**正文**翻译：\n\n- 第一段\n- 第二段"+pictures+"\n\n公式 $$c^2 = a^2 + b^2$$"))
 				return
 			}
 			// A selection translation answers in Markdown too, to prove the
@@ -1252,6 +1294,62 @@ func TestE2EDocumentMenu(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("document question misses %q: %s", want, body)
 		}
+	}
+
+	if errs := pageErrors(t, p); errs != "" {
+		t.Fatalf("e2e: page errors: %s", errs)
+	}
+}
+
+// TestE2EDocumentTranslateImages translates a body that shows pictures: the
+// markup carries a marker per picture, and the card draws each picture at
+// its marker.
+func TestE2EDocumentTranslateImages(t *testing.T) {
+	w := newE2EWindow(t)
+	p := w.Page()
+
+	waitFor(t, p, `document.querySelector('input[aria-label="文档地址"]')`)
+	eval(t, p, fmt.Sprintf(`(() => {
+		const input = document.querySelector('input[aria-label="文档地址"]');
+		const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+		set.call(input, %q);
+		input.dispatchEvent(new Event('input', {bubbles: true}));
+		input.closest('form').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
+	})()`, articleURL+"/pic"))
+	waitFor(t, p, e2eFrameReady("p"))
+	e2eProbe(t, p)
+
+	// Right-click the article body: the document menu offers whole-body actions.
+	eval(t, p, `(() => {
+		const f = document.querySelector('iframe');
+		const d = f.contentDocument, w = f.contentWindow;
+		d.querySelector('p').dispatchEvent(new w.MouseEvent('contextmenu', {
+			bubbles: true, cancelable: true, clientX: 20, clientY: 20,
+		}));
+	})()`)
+	waitFor(t, p, `[...document.querySelectorAll('[role="menu"] button')].some(b => b.textContent.trim() === '正文翻译')`)
+	clickButton(t, p, "正文翻译")
+
+	// The card draws the picture and the drawing where their markers land,
+	// in the order the body showed them.
+	waitFor(t, p, `(() => {
+		const card = document.querySelector('article[data-lp-kind="translate"]');
+		if (!card) return false;
+		const rich = card.querySelector('[data-lp-rich]');
+		if (!rich) return false;
+		const imgs = rich.querySelectorAll('img');
+		return imgs.length === 2 &&
+			imgs[0].src.indexOf('/pic.png') >= 0 &&
+			imgs[1].classList.contains('lpSvg');
+	})()`)
+
+	// The request carried each picture at its marker.
+	body := lastLLMRequest()
+	if !strings.Contains(body, "# E2E Pictures") {
+		t.Errorf("document markup missing from request: %s", body)
+	}
+	if !strings.Contains(body, "%%LP-IMG-2%%") {
+		t.Errorf("document translation misses the drawing's marker: %s", body)
 	}
 
 	if errs := pageErrors(t, p); errs != "" {

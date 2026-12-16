@@ -66,6 +66,13 @@ type Message struct {
 const diagramRules = " If a diagram helps, never draw it with ASCII art, box-drawing characters or a plain-text sketch. Choose mermaid for flowcharts, sequence, class, state, ER, Gantt and other node-and-edge diagrams, and inline SVG for free-form or precise layouts. Output the drawing directly as its source in a fenced code block — ```mermaid or ```svg — never as a description of it." +
 	" When a mermaid node or edge label carries a mathematical formula — including subscripts, superscripts, fractions, roots, sums and Greek letters — write it as LaTeX inside the label wrapped in $$…$$, for example A[\"$$h_t$$\"] or B -->|\"$$\\frac{a}{b}$$\"|; do not leave it as bare _ or ^ text or as Unicode symbols."
 
+// imageMarkerRules is added to the system prompt of a whole-body
+// translation and the conversations that continue one. Such a text carries
+// a %%LP-IMG-n%% marker wherever the body showed a picture, and the result
+// card draws that picture wherever the marker lands, so a marker must
+// survive the answer unmoved.
+const imageMarkerRules = " The text may contain image markers in the form %%LP-IMG-1%%: each stands for a picture or diagram the body shows at that point. Keep every marker exactly as written and where it is, among the same sentences and paragraphs; never translate, split, renumber, add or drop one."
+
 // Translate renders the selected English text into Chinese, streaming the
 // result. context is the paragraph the selection sat in: it helps resolve
 // pronouns and ambiguous words, but it is never translated itself.
@@ -81,9 +88,10 @@ func (l *LLM) Translate(ctx context.Context, text, context string, out *mygo.Cha
 
 // TranslateDocument translates the main body of a whole document. The model
 // is asked to find that body itself, since the captured text still carries
-// navigation, ads and other page furniture.
+// navigation, ads and other page furniture. The body's pictures arrive as
+// image markers, which the translation keeps at their places.
 func (l *LLM) TranslateDocument(ctx context.Context, text string, out *mygo.Channel[string]) error {
-	const system = "You are a professional translator and editor. The user gives the visible content of a web page or PDF captured by a reader, as Markdown when the page carried formatting. First identify the main article body, ignoring navigation, menus, advertisements, sidebars, footers, comments, related links and other boilerplate. Then translate that main body into natural, fluent Simplified Chinese. Preserve the body's structure and inline formatting exactly: paragraph breaks, heading levels (Markdown `#` marks the source's h1, `##` its h2, and so on — keep every heading at its exact original level, and never fold a subheading into a paragraph), bold/italic/strikethrough emphasis, inline code, fenced code blocks with their language tags, list type and nesting, blockquotes, tables, and links with their targets. Translate only prose; never translate code, URLs, link targets, identifiers or Markdown syntax. If the content is plain text, answer in plain text. Output only the translated body as Markdown, without a wrapping code fence. Do not explain what you are doing or include the original text. Do not show any reasoning or thinking process."
+	const system = "You are a professional translator and editor. The user gives the visible content of a web page or PDF captured by a reader, as Markdown when the page carried formatting. First identify the main article body, ignoring navigation, menus, advertisements, sidebars, footers, comments, related links and other boilerplate. Then translate that main body into natural, fluent Simplified Chinese. Preserve the body's structure and inline formatting exactly: paragraph breaks, heading levels (Markdown `#` marks the source's h1, `##` its h2, and so on — keep every heading at its exact original level, and never fold a subheading into a paragraph), bold/italic/strikethrough emphasis, inline code, fenced code blocks with their language tags, list type and nesting, blockquotes, tables, and links with their targets. Translate only prose; never translate code, URLs, link targets, identifiers or Markdown syntax. If the content is plain text, answer in plain text. Output only the translated body as Markdown, without a wrapping code fence. Do not explain what you are doing or include the original text. Do not show any reasoning or thinking process." + imageMarkerRules
 	return l.completeText(ctx, system, "Document text:\n\n"+text, out)
 }
 
@@ -96,8 +104,10 @@ func (l *LLM) AskDocument(ctx context.Context, question, text string, out *mygo.
 // Ask answers the conversation about a selected text, streaming the result.
 // The history is the whole conversation so far: its first user turn carries
 // the selected text and the question, every later user turn a follow-up.
+// Continuing a whole-body translation brings its image markers along, so
+// the marker rules ride with the diagram rules.
 func (l *LLM) Ask(ctx context.Context, history []Message, out *mygo.Channel[string]) error {
-	const system = "You are a helpful reading assistant. The conversation starts from a selected passage or the main body of the document; the first user turn may also carry the paragraph the selection sits in as context. Use that paragraph only to understand the selected passage, never translate or quote it unless asked. Later user turns are follow-up questions about the same content. Answer precisely and concisely. Respond in the language of the user's prompt." + diagramRules
+	const system = "You are a helpful reading assistant. The conversation starts from a selected passage or the main body of the document; the first user turn may also carry the paragraph the selection sits in as context. Use that paragraph only to understand the selected passage, never translate or quote it unless asked. Later user turns are follow-up questions about the same content. Answer precisely and concisely. Respond in the language of the user's prompt." + diagramRules + imageMarkerRules
 	msgs, err := normalizeHistory(history)
 	if err != nil {
 		return err

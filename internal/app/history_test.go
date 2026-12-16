@@ -91,6 +91,45 @@ func TestHistorySavesAndOpensDocument(t *testing.T) {
 	}
 }
 
+// TestHistoryKeepsResultImages keeps the pictures a whole-body translation
+// carries at its markers, so the reopened result can draw them again.
+func TestHistoryKeepsResultImages(t *testing.T) {
+	s := newSessionAt(t.TempDir())
+	if err := s.Save(emptySessionJSON); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	doc := `{"kind":"html","title":"Doc","url":"https://example.com/pic","source":"web",
+		"split":true,"splitWidth":500,"zoom":1,
+		"results":[{"id":1,"kind":"translate","sourceText":"body","sourceMarkup":"甲 %%LP-IMG-1%% 乙 %%LP-IMG-2%%",
+			"images":[{"kind":"img","src":"pic.png","base":"https://example.com/","alt":"A"},
+				{"kind":"svg","src":"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"}],
+			"content":"甲 %%LP-IMG-1%% 乙 %%LP-IMG-2%%","status":"done","scope":"document"}]}`
+	if err := s.SaveDocument(doc); err != nil {
+		t.Fatalf("save document: %v", err)
+	}
+	opened, err := s.Open("html", "https://example.com/pic")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	var tab storedTab
+	if err := json.Unmarshal([]byte(opened), &tab); err != nil {
+		t.Fatalf("open JSON: %v", err)
+	}
+	if len(tab.Results) != 1 {
+		t.Fatalf("results = %+v, want one", tab.Results)
+	}
+	images := tab.Results[0].Images
+	if len(images) != 2 {
+		t.Fatalf("images = %+v, want two", images)
+	}
+	if images[0].Kind != "img" || images[0].Src != "pic.png" || images[0].Base != "https://example.com/" || images[0].Alt != "A" {
+		t.Fatalf("first image lost state: %+v", images[0])
+	}
+	if images[1].Kind != "svg" || images[1].Src != `<svg xmlns="http://www.w3.org/2000/svg"></svg>` {
+		t.Fatalf("second image lost state: %+v", images[1])
+	}
+}
+
 func TestHistoryTouchMovesDocumentUp(t *testing.T) {
 	s := newSessionAt(t.TempDir())
 	if err := s.Save(emptySessionJSON); err != nil {

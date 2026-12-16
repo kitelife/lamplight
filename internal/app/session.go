@@ -983,6 +983,15 @@ type storedTurn struct {
 	Error   string `json:"error,omitempty"`
 }
 
+// docImage is one picture the body showed at a marker's place in a
+// whole-body translation, kept so the result can draw it there again.
+type docImage struct {
+	Kind string `json:"kind"`
+	Src  string `json:"src"`
+	Base string `json:"base,omitempty"`
+	Alt  string `json:"alt,omitempty"`
+}
+
 type storedResult struct {
 	ID           int          `json:"id"`
 	Kind         string       `json:"kind"`
@@ -990,6 +999,7 @@ type storedResult struct {
 	SourceText   string       `json:"sourceText"`
 	SourceMarkup string       `json:"sourceMarkup,omitempty"`
 	ContextText  string       `json:"contextText,omitempty"`
+	Images       []docImage   `json:"images,omitempty"`
 	Prompt       string       `json:"prompt,omitempty"`
 	Content      string       `json:"content"`
 	Status       string       `json:"status"`

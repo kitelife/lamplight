@@ -19,7 +19,7 @@ import { documentText } from "@/doc-text";
 import { documentMarkup } from "@/doc-markup";
 import { markdownToc, type MarkdownTocEntry } from "@/markdown-toc";
 import { SelectionToolbar } from "@/selection-toolbar";
-import type { Tab } from "@/types";
+import type { DocImage, Tab } from "@/types";
 import { clampZoom, wheelZoom } from "@/zoom";
 import { fontFamilyCss } from "@/result-font";
 import { clampDocWidth } from "@/doc-width";
@@ -82,8 +82,9 @@ interface Props {
   onAction: (kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) => void;
   /** Translate or ask about the whole document body. `markup` is the body's
    *  Markdown structure, sent with a translation so headings and emphasis
-   *  survive; a plain page leaves it undefined. */
-  onDocumentAction: (kind: "translate" | "ask", text: string, prompt?: string, markup?: string) => void;
+   *  survive; a plain page leaves it undefined. `images` are the pictures the
+   *  markup's markers stand for. */
+  onDocumentAction: (kind: "translate" | "ask", text: string, prompt?: string, markup?: string, images?: DocImage[]) => void;
   /** Document zoom, 1 = 100%. */
   zoom: number;
   onZoom: (zoom: number) => void;
@@ -751,10 +752,19 @@ export function HtmlView({
   const runDocAction = (kind: "translate" | "ask", prompt?: string) => {
     const doc = iframeRef.current?.contentDocument;
     const text = documentText(doc);
-    // Answers need the words; only a translation has a structure to keep.
-    const markup = kind === "translate" ? documentMarkup(doc) : "";
+    // Answers need the words; only a translation has a structure to keep,
+    // with the body's pictures at their markers.
+    const bodyMarkup = kind === "translate" ? documentMarkup(doc) : { markup: "", images: [] };
     setMenu(null);
-    if (text) onDocumentAction(kind, text, prompt, markup || undefined);
+    if (text) {
+      onDocumentAction(
+        kind,
+        text,
+        prompt,
+        bodyMarkup.markup || undefined,
+        bodyMarkup.images.length ? bodyMarkup.images : undefined,
+      );
+    }
   };
 
   return (

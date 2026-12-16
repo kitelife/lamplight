@@ -9,6 +9,21 @@ export interface ResultTurn {
   error?: string;
 }
 
+/** One picture the document body shows, kept at the marker a whole-body
+ *  translation carries, so the result can show the picture at that place. */
+export interface DocImage {
+  /** "img" is a picture file; "svg" is a drawing kept as its source. */
+  kind: "img" | "svg";
+  /** "img": the src as the document wrote it; "svg": the drawing's source. */
+  src: string;
+  /** The URL an "img" src resolves against: the document's base. A local
+   *  document is served anew each launch, so the result resolves the src
+   *  again against the base it is read with rather than freezing a URL. */
+  base?: string;
+  /** The picture's alt text, when it says something. */
+  alt?: string;
+}
+
 /** One LLM result, streaming or finished. Follow-up exchanges live inside
  *  the result they belong to rather than becoming cards of their own. */
 export interface ResultItem {
@@ -26,6 +41,9 @@ export interface ResultItem {
   /** The paragraph the selection sat in, sent as context to the model.
    *  It is never shown in the card, which keeps `sourceText` alone. */
   contextText?: string;
+  /** The pictures the body shows at the markers `sourceMarkup` carries,
+   *  in marker order: marker N draws `images[N - 1]`. */
+  images?: DocImage[];
   prompt?: string;
   content: string;
   status: "streaming" | "done" | "error";

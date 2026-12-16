@@ -237,6 +237,8 @@ export const LLM = {
    * Ask answers the conversation about a selected text, streaming the result.
    * The history is the whole conversation so far: its first user turn carries
    * the selected text and the question, every later user turn a follow-up.
+   * Continuing a whole-body translation brings its image markers along, so
+   * the marker rules ride with the diagram rules.
    */
   ask(history: Message[], out: Channel<string>): Promise<void> {
     return call("LLM.Ask", history, out);
@@ -256,7 +258,8 @@ export const LLM = {
   /**
    * TranslateDocument translates the main body of a whole document. The model
    * is asked to find that body itself, since the captured text still carries
-   * navigation, ads and other page furniture.
+   * navigation, ads and other page furniture. The body's pictures arrive as
+   * image markers, which the translation keeps at their places.
    */
   translateDocument(text: string, out: Channel<string>): Promise<void> {
     return call("LLM.TranslateDocument", text, out);
