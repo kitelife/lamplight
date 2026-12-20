@@ -3,7 +3,7 @@ import { clampResultFontSize, fontFamilyCss } from "@/result-font";
 import { Button } from "@/registry/components/button/button";
 import { Skeleton } from "@/registry/components/skeleton/skeleton";
 import { Textarea } from "@/registry/components/textarea/textarea";
-import { flattenForeignObjects, normalizeMermaidMath } from "@/mermaid-math";
+import { fitMathDiagrams, normalizeMermaidMath, wrapMathLabels } from "@/mermaid-math";
 import { repairMermaid } from "@/mermaid-source";
 import { renderRich, renderRichNow } from "@/rich-text";
 import { highlightCodeBlocks } from "@/prism";
@@ -537,6 +537,7 @@ function RichAnswer({
   useEffect(() => {
     if (!rich || !rich.includes("data-lp-mermaid")) return;
     let cancelled = false;
+    let stopFitting: (() => void) | undefined;
     const timer = setTimeout(() => {
       void (async () => {
         const nodes = bodyRef.current?.querySelectorAll("[data-lp-mermaid]");
@@ -554,20 +555,22 @@ function RichAnswer({
           if (!src.trim()) return;
           const mermaid = normalizeMermaidMath(src);
           try {
-            node.innerHTML = flattenForeignObjects(render(mermaid, { math: katexMath }).svg);
+            node.innerHTML = wrapMathLabels(render(mermaid, { math: katexMath }).svg);
           } catch {
             try {
-              node.innerHTML = flattenForeignObjects(render(repairMermaid(mermaid), { math: katexMath }).svg);
+              node.innerHTML = wrapMathLabels(render(repairMermaid(mermaid), { math: katexMath }).svg);
             } catch {
               /* the source stays visible while it does not parse */
             }
           }
         });
+        if (!cancelled && bodyRef.current) stopFitting = fitMathDiagrams(bodyRef.current);
       })();
     }, 350);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      stopFitting?.();
     };
   }, [rich, id]);
 

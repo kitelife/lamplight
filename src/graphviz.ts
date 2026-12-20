@@ -5,6 +5,7 @@
  * app's main bundle does not carry it.
  */
 import type { Viz } from "@viz-js/viz";
+import { scrubSvg } from "@/svg-embed";
 
 /** The renderer, created once even when several documents ask at once. */
 let vizPromise: Promise<Viz> | null = null;
@@ -17,39 +18,10 @@ function loadViz(): Promise<Viz> {
 /** The marker a Markdown document puts on each ```dot fence. */
 const PLACEHOLDER = "[data-lp-graphviz]";
 
-/** The URL schemes a link in a diagram may keep. */
-const SAFE_LINK = /^(?:https?:|mailto:)/i;
-
 /** The colors are drawn as this placeholder and become currentColor after,
  *  so the drawing follows the reading theme without a filter layer or a
  *  redraw when the reader switches appearance. */
 const PLACEHOLDER_COLOR = "#010203";
-
-/** scrubSvg strips what a DOT source can smuggle into the rendered SVG:
- *  scripts, inline event handlers and links that run code when clicked. The
- *  sanitizer never saw this SVG — Graphviz generated it in the parent
- *  document and the reader injects it afterwards. */
-function scrubSvg(svg: Element): void {
-  svg.querySelectorAll("script").forEach((el) => el.remove());
-  svg.querySelectorAll("*").forEach((el) => {
-    for (const attr of [...el.attributes]) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith("on")) {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      if (name !== "href" && name !== "xlink:href") continue;
-      const value = attr.value.replace(/[\t\n\r]/g, "").trim();
-      if (!SAFE_LINK.test(value)) {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      // The reader's relay looks for the plain href to open a clicked link
-      // in the system browser; Graphviz writes only the namespaced one.
-      if (name === "xlink:href") el.setAttribute("href", value);
-    }
-  });
-}
 
 /** paintCurrentColor turns the placeholder into currentColor, which the
  *  document's own text color resolves for both appearances. */

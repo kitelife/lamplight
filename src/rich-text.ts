@@ -21,6 +21,7 @@ import { marked } from "marked";
 import { cleanStraySpacing } from "@/html-clean";
 import { loadKatex, loadedKatex } from "@/katex-runtime";
 import { emphasisTokenizer } from "@/markdown-emphasis";
+import { repairListMarkers } from "@/markdown-lists";
 import { mathExtensions } from "@/markdown-math";
 import { renderSvgSource, svgImg } from "@/svg-embed";
 import type { DocImage } from "@/types";
@@ -278,7 +279,28 @@ function replacePlaceholders(html: string): string {
  *  document is read with, so a local document's picture still loads after
  *  the document is served anew. */
 function docImageHtml(image: DocImage, base?: string): string {
-  if (image.kind === "svg") return renderSvgSource(image.src) ?? "";
+  if (image.kind === "svg") {
+    // A drawing with HTML in a foreignObject (a mermaid diagram's labels)
+    // cannot show inside an <img>: it goes into the card as the safe,
+    // inert snapshot it is, the way the document keeps it. It carries its
+    // labels like the diagram it usually is, so the dark theme flips it
+    // the way a document flips a diagram.
+    if (/<foreignObject[\s>]/i.test(image.src)) {
+      const inline = new DOMParser().parseFromString(image.src, "text/html").querySelector("svg");
+      if (!inline) return "";
+      inline.classList.add("lpSvg");
+      return inline.outerHTML;
+    }
+    const doc = new DOMParser().parseFromString(image.src, "text/html");
+    const svg = doc.querySelector("svg");
+    if (!svg) return "";
+    const img = svgImg(doc, svg);
+    // A drawing of the document's own keeps its own colors: no flip for
+    // the dark theme, unlike a diagram drawn for a light page.
+    img.classList.add("lpSvgDoc");
+    if (image.alt) img.setAttribute("alt", image.alt);
+    return img.outerHTML;
+  }
   let src = (image.src ?? "").trim().replace(/[\t\n\r]/g, "");
   // An empty base (a document still loading) falls back to the base the
   // picture was taken with.
@@ -321,7 +343,7 @@ export function renderRichNow(text: string, images?: DocImage[], imageBase?: str
   mathStore.length = 0;
   mermaidStore.length = 0;
   svgStore.length = 0;
-  const html = marked.parse(text, { async: false, gfm: true, breaks: true });
+  const html = marked.parse(repairListMarkers(text), { async: false, gfm: true, breaks: true });
   return replaceImageMarkers(
     replacePlaceholders(sanitizeHtmlFragment(typeof html === "string" ? html : "")),
     images,

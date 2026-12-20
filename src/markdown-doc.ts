@@ -17,8 +17,9 @@ import { Marked } from "marked";
 import { cleanStraySpacing } from "@/html-clean";
 import { calloutExtension } from "@/markdown-callout";
 import { emphasisTokenizer } from "@/markdown-emphasis";
+import { repairListMarkers } from "@/markdown-lists";
 import { mathExtensions } from "@/markdown-math";
-import { flattenForeignObjects, normalizeMermaidMath } from "@/mermaid-math";
+import { normalizeMermaidMath, wrapMathLabels } from "@/mermaid-math";
 import { repairMermaid } from "@/mermaid-source";
 import { sanitizeHtml } from "@/sanitize";
 import { renderSvgSource, svgImg } from "@/svg-embed";
@@ -210,6 +211,25 @@ const DOC_CSS = `
     text-align: center;
   }
   .lpMermaid .lpSvg { margin: 0 auto; }
+  /* Formula labels of a Mermaid diagram live in an HTML overlay (see
+     wrapMathLabels): WKWebView does not scale foreignObject content with
+     the diagram when it is narrowed. */
+  .lpMathDiagram {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: middle;
+    text-align: left;
+  }
+  .lpMathDiagram > svg { display: block; width: 100%; height: auto; }
+  .lpMathLabels { position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; }
+  .lpMathLabel { position: absolute; display: flex; align-items: center; justify-content: center; overflow: visible; }
+  .lpMathContent {
+    white-space: nowrap;
+    line-height: normal;
+    transform-origin: center center;
+    transform: scale(var(--lp-math-scale, 1));
+  }
   /* Pele draws with CSS variables, so Mermaid follows the reading theme
      without a filter layer over the whole drawing. */
   :root[data-theme="dark"] .lpMermaid {
@@ -268,9 +288,9 @@ async function renderMermaid(source: string): Promise<string | null> {
       import("@/mermaid-math-katex"),
     ]);
     try {
-      return flattenForeignObjects(render(mermaid, { math: katexMath }).svg);
+      return wrapMathLabels(render(mermaid, { math: katexMath }).svg);
     } catch {
-      return flattenForeignObjects(render(repairMermaid(mermaid), { math: katexMath }).svg);
+      return wrapMathLabels(render(repairMermaid(mermaid), { math: katexMath }).svg);
     }
   } catch {
     return null;
@@ -406,7 +426,7 @@ const FRONT_MATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n/;
  *  relative images and links resolve beside it. */
 export async function renderMarkdownDoc(markdown: string, baseUrl: string): Promise<string> {
   const source = markdown.replace(/^\uFEFF/, "").replace(FRONT_MATTER, "");
-  const parsed = md.parse(source, { async: false });
+  const parsed = md.parse(repairListMarkers(source), { async: false });
   const body = await prepare(typeof parsed === "string" ? parsed : "");
   const page = `<!doctype html>
 <html lang="zh-CN">

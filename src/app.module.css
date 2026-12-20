@@ -1169,8 +1169,11 @@
 
 /* An SVG diagram rides in an <img> (see svg-embed): keep it on its own line,
    inside the card's width. The class comes from the rendered markup, so it
-   is global rather than a CSS-modules name. */
-.cardRich img:global(.lpSvg) {
+   is global rather than a CSS-modules name. A drawing of the document's own
+   rides either as an image or, when it carries HTML labels an image cannot
+   show, as the inline snapshot it is. */
+.cardRich img:global(.lpSvg),
+.cardRich :global(svg.lpSvgDoc) {
   display: block;
   width: auto;
   height: auto;
@@ -1180,8 +1183,14 @@
 
 /* A diagram drawn for a light page has dark strokes; flip it for the dark
    theme the way a Graphviz document does. */
-:root[data-theme="dark"] .cardRich img:global(.lpSvg) {
+:root[data-theme="dark"] .cardRich img:global(.lpSvg),
+:root[data-theme="dark"] .cardRich :global(svg.lpSvg) {
   filter: invert(1) hue-rotate(180deg);
+}
+
+/* A drawing of the document's own (lpSvgDoc) keeps its own colors. */
+:root[data-theme="dark"] .cardRich img:global(.lpSvgDoc) {
+  filter: none;
 }
 
 .cardRich hr {
@@ -1211,6 +1220,48 @@
 .cardRich :global(.lpMermaid) svg {
   max-width: 100%;
   height: auto;
+}
+
+/* A diagram with formula labels (lpMathDiagram) keeps the labels in an HTML
+   overlay, since WKWebView does not scale foreignObject content with the
+   diagram; the wrapper matches the SVG's rendered box and fitMathDiagrams
+   keeps --lp-math-scale current. */
+.cardRich :global(.lpMathDiagram) {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  text-align: left;
+}
+
+.cardRich :global(.lpMathDiagram) > svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.cardRich :global(.lpMathLabels) {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+.cardRich :global(.lpMathLabel) {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.cardRich :global(.lpMathContent) {
+  white-space: nowrap;
+  line-height: normal;
+  transform-origin: center center;
+  transform: scale(var(--lp-math-scale, 1));
 }
 
 .caret {

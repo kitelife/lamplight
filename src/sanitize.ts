@@ -118,6 +118,29 @@ const RELAY_SRC = `
     try { abs = new URL(href, document.baseURI).toString(); } catch (err) { return; }
     if (/^https?:/i.test(abs)) relay("openlink", { href: abs });
   }, true);
+  function fitMathDiagrams() {
+    var diagrams = document.querySelectorAll(".lpMathDiagram");
+    for (var i = 0; i < diagrams.length; i++) {
+      var el = diagrams[i];
+      var svg = el.querySelector("svg");
+      if (!svg) continue;
+      var vb = svg.viewBox && svg.viewBox.baseVal;
+      var natural = vb && vb.width > 0 ? vb.width : parseFloat(svg.getAttribute("width")) || 0;
+      var shown = svg.getBoundingClientRect().width;
+      if (natural > 0 && shown > 0) el.style.setProperty("--lp-math-scale", String(shown / natural));
+    }
+  }
+  function watchMathDiagrams() {
+    fitMathDiagrams();
+    window.addEventListener("resize", fitMathDiagrams);
+    if (typeof ResizeObserver === "function") {
+      var observer = new ResizeObserver(fitMathDiagrams);
+      var diagrams = document.querySelectorAll(".lpMathDiagram");
+      for (var i = 0; i < diagrams.length; i++) observer.observe(diagrams[i]);
+    }
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", watchMathDiagrams);
+  else watchMathDiagrams();
   document.addEventListener("submit", function (e) { e.preventDefault(); }, true);
 })();
 `;

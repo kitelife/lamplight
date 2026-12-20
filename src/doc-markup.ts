@@ -18,6 +18,7 @@
  */
 import { DOC_TEXT_LIMIT } from "@/doc-text";
 import { pdfSelectionParagraphs } from "@/paragraph";
+import { snapshotSvg } from "@/svg-embed";
 import type { DocImage } from "@/types";
 
 /** How much Markdown a selection may send. */
@@ -192,7 +193,17 @@ function imageSource(el: Element, ctx: MarkupContext): DocImage | null {
   }
   const svg = elTag(el) === "SVG" ? el : el.querySelector("svg");
   if (!svg) return null;
-  return { kind: "svg", src: svg.outerHTML };
+  // The drawing goes as a snapshot: the page's CSS painted it, and only
+  // the snapshot carries that paint (and the safety of an inert copy) to
+  // the result card. Its words are read after the scrub, so what a script
+  // or a stylesheet wrote is not mistaken for the drawing's labels.
+  const snap = snapshotSvg(svg);
+  const words = (snap.textContent ?? "").replace(/\s+/g, " ").trim();
+  return {
+    kind: "svg",
+    src: snap.outerHTML,
+    alt: words ? words.slice(0, 200) : undefined,
+  };
 }
 
 /** imageRef stands a picture in for its place in the markup: the model

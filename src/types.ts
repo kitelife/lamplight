@@ -14,7 +14,8 @@ export interface ResultTurn {
 export interface DocImage {
   /** "img" is a picture file; "svg" is a drawing kept as its source. */
   kind: "img" | "svg";
-  /** "img": the src as the document wrote it; "svg": the drawing's source. */
+  /** "img": the src as the document wrote it; "svg": the drawing's
+   *  snapshot, which paints the same away from the page it came from. */
   src: string;
   /** The URL an "img" src resolves against: the document's base. A local
    *  document is served anew each launch, so the result resolves the src
