@@ -68,6 +68,12 @@ type Config struct {
 	ActiveIndex int             `json:"activeIndex"`
 	// Proxy is how the reader's page requests reach the web.
 	Proxy ProxyConfig `json:"proxy"`
+	// Proxies lists the named proxy setups kept on file, so the manual
+	// proxy can be switched as the situation calls for.
+	Proxies []ProxyEntry `json:"proxies"`
+	// ActiveProxy selects which entry of Proxies the manual mode uses;
+	// Proxy mirrors it so the effective setting travels on its own.
+	ActiveProxy int `json:"activeProxy"`
 	// ModelProxy is how the model's API requests reach the net: "on" sends
 	// them through the page proxy, "off" sends them out directly.
 	ModelProxy string `json:"modelProxy"`
@@ -353,7 +359,7 @@ func (s *Settings) load() error {
 		if s.cfg.Engine == EngineProvider && len(s.cfg.Providers) == 0 {
 			s.cfg = defaultConfig()
 		}
-		s.cfg.Proxy = normalizeProxy(s.cfg.Proxy)
+		normalizeProxyList(&s.cfg)
 		s.cfg.ModelProxy = normalizeModelProxy(s.cfg.ModelProxy)
 		normalizeResultType(&s.cfg)
 		normalizeDocFontSize(&s.cfg)
@@ -394,7 +400,7 @@ func (s *Settings) Save(cfg Config) error {
 	if len(cfg.Providers) > 0 && (cfg.ActiveIndex < 0 || cfg.ActiveIndex >= len(cfg.Providers)) {
 		cfg.ActiveIndex = 0
 	}
-	cfg.Proxy = normalizeProxy(cfg.Proxy)
+	normalizeProxyList(&cfg)
 	cfg.ModelProxy = normalizeModelProxy(cfg.ModelProxy)
 	normalizeResultType(&cfg)
 	normalizeDocFontSize(&cfg)

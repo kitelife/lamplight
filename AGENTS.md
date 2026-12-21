@@ -98,8 +98,10 @@ Frontend↔Go flow worth knowing:
 - **cgo-free Go backend** (purego, modernc sqlite): keep it that way so both
   darwin architectures cross-compile from one machine. `Settings.ApplyProxy`
   must run on the main thread (documented on the binding).
-- **Two proxy knobs**: `proxy` (page requests) and `modelProxy` (whether model
-  API traffic goes through the page proxy or direct). Don't conflate them.
+- **Two proxy knobs**: `proxy` (page requests; in manual mode it mirrors the
+  entry `activeProxy` picks from the `proxies` list) and `modelProxy` (whether
+  model API traffic goes through the page proxy or direct). Don't conflate
+  them.
 - **E2E discipline**: e2e tests (`e2e_test.go`) drive the real app with
   `httptest` stand-ins for the model API and reset state with the
   `emptySession` JSON between tests; they require a desktop session and

@@ -199,6 +199,8 @@ export function mockConfig(): Config {
     ],
     activeIndex: 0,
     proxy: { mode: "system", url: "", bypass: "" },
+    proxies: [],
+    activeProxy: 0,
     modelProxy: "on",
     expandResults: false,
     resultFont: "",

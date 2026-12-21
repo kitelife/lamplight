@@ -14,6 +14,16 @@ export interface Config {
   /** Proxy is how the reader's page requests reach the web. */
   proxy: ProxyConfig;
   /**
+   * Proxies lists the named proxy setups kept on file, so the manual
+   * proxy can be switched as the situation calls for.
+   */
+  proxies: ProxyEntry[];
+  /**
+   * ActiveProxy selects which entry of Proxies the manual mode uses;
+   * Proxy mirrors it so the effective setting travels on its own.
+   */
+  activeProxy: number;
+  /**
    * ModelProxy is how the model's API requests reach the net: "on" sends
    * them through the page proxy, "off" sends them out directly.
    */
@@ -149,6 +159,19 @@ export interface ProxyConfig {
    * Bypass lists hosts that go direct in manual mode, separated by
    * commas; "example.com" covers its subdomains too.
    */
+  bypass: string;
+}
+
+/**
+ * ProxyEntry is one named proxy kept on file, so several can be prepared
+ * at once and switched between as the situation calls for.
+ */
+export interface ProxyEntry {
+  /** Name labels the entry in the settings list. */
+  name: string;
+  /** URL is the proxy address, in the forms ProxyConfig.URL takes. */
+  url: string;
+  /** Bypass lists hosts that go direct, like ProxyConfig.Bypass. */
   bypass: string;
 }
 

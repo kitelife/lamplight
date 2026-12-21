@@ -18,7 +18,7 @@ import { Button } from "@/registry/components/button/button";
 import { Dialog, DialogContent } from "@/registry/components/dialog/dialog";
 import { Input } from "@/registry/components/input/input";
 import { Select } from "@/registry/components/select/select";
-import type { Config, Provider } from "@/mygo";
+import type { Config, Provider, ProxyEntry } from "@/mygo";
 import { DEFAULT_RESULT_FONT_SIZE, MAX_RESULT_FONT_SIZE, MIN_RESULT_FONT_SIZE, clampResultFontSize, fontFamilyCss } from "@/result-font";
 import { DEFAULT_DOC_WIDTH, MAX_DOC_WIDTH, MIN_DOC_WIDTH, clampDocWidth } from "@/doc-width";
 import { DEFAULT_DOC_FONT_SIZE, MAX_DOC_FONT_SIZE, MIN_DOC_FONT_SIZE, clampDocFontSize } from "@/doc-font";
@@ -57,6 +57,18 @@ const NO_FALLBACK = "__no_fallback__";
 
 const systemProxy = (): Config["proxy"] => ({ mode: "system", url: "", bypass: "" });
 
+const emptyProxyEntry = (): ProxyEntry => ({ name: "", url: "", bypass: "" });
+
+/** Whether a manual proxy address parses the way Go's transport accepts it. */
+const validProxyURL = (raw: string): boolean => {
+  try {
+    const u = new URL(raw);
+    return /^(https?|socks5h?):$/.test(u.protocol) && !!u.hostname;
+  } catch {
+    return false;
+  }
+};
+
 const emptyLogoscode = (): Config["logoscode"] => ({ command: "", model: "", extraArgs: "" });
 
 const emptyDraft = (): Config => ({
@@ -65,6 +77,8 @@ const emptyDraft = (): Config => ({
   providers: [],
   activeIndex: 0,
   proxy: systemProxy(),
+  proxies: [],
+  activeProxy: 0,
   modelProxy: "on",
   expandResults: false,
   resultFont: "",
@@ -87,10 +101,11 @@ const CODE_THEMES = [
   { value: "github", label: "素朴" },
 ] as const;
 
-const PROXY_MODES = [
+/** The proxy picker's choices beyond the saved entries: follow the system
+ *  or go direct. Picking an entry instead turns the manual mode on. */
+const PROXY_FIXED = [
   { value: "system", label: "跟随系统" },
   { value: "none", label: "不使用代理" },
-  { value: "manual", label: "手动配置" },
 ] as const;
 
 type SectionId = "theme" | "mark" | "engine" | "providers" | "proxy" | "doc" | "results";
@@ -244,20 +259,41 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
   // The selected provider may trail the list after a removal; keep it in range.
   const activeIndex = Math.min(draft.activeIndex, Math.max(0, draft.providers.length - 1));
   const activeProvider: Provider | undefined = draft.providers[activeIndex];
+  // The selected proxy entry may trail its list after a removal too.
+  const activeProxyIndex = Math.min(draft.activeProxy, Math.max(0, draft.proxies.length - 1));
+  // The proxy fields edit the selected entry, which is the one in effect.
+  const activeProxyEntry: ProxyEntry | undefined =
+    draft.proxy.mode === "manual" ? draft.proxies[activeProxyIndex] : undefined;
+  const proxySelection =
+    draft.proxy.mode === "manual" ? String(activeProxyIndex) : draft.proxy.mode === "none" ? "none" : "system";
 
   useEffect(() => {
     if (!open || !config) return;
+    const storedProxies: ProxyEntry[] = (config.proxies ?? []).map((p) => ({
+      name: p.name ?? "",
+      url: p.url ?? "",
+      bypass: p.bypass ?? "",
+    }));
+    const storedMode = config.proxy?.mode ?? "";
+    // An unknown stored mode would leave the Select with no matching option,
+    // and manual mode without an entry to point at falls back to the
+    // system's, mirroring the Go side.
+    const proxyMode =
+      ["system", "none", "manual"].includes(storedMode) && (storedMode !== "manual" || storedProxies.length > 0)
+        ? storedMode
+        : "system";
     const next: Config = {
       ...config,
       engine: config.engine === "logoscode" ? "logoscode" : "provider",
       providers: config.providers.map((p) => ({ ...p, protocol: protocolInfo(p.protocol).value })),
       logoscode: { ...emptyLogoscode(), ...config.logoscode },
-      // An unknown stored mode would leave the Select with no matching option.
       proxy: {
         ...systemProxy(),
         ...config.proxy,
-        mode: ["system", "none", "manual"].includes(config.proxy?.mode) ? config.proxy.mode : "system",
+        mode: proxyMode,
       },
+      proxies: storedProxies,
+      activeProxy: Math.min(Math.max(0, config.activeProxy ?? 0), Math.max(0, storedProxies.length - 1)),
       modelProxy: config.modelProxy === "off" ? "off" : "on",
       expandResults: config.expandResults === true,
       resultFont: config.resultFont ?? "",
@@ -373,27 +409,74 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
       return { ...d, providers, activeIndex: Math.max(0, Math.min(activeIndex, providers.length - 1)) };
     });
 
+  /** A proxy entry's option name, falling back to its position when unnamed. */
+  const proxyLabel = (p: ProxyEntry, i: number) => p.name.trim() || `代理 ${i + 1}`;
+
+  const setProxyEntry = (i: number, patch: Partial<ProxyEntry>) => {
+    setDraft((d) => ({
+      ...d,
+      proxies: d.proxies.map((p, j) => (j === i ? { ...p, ...patch } : p)),
+    }));
+  };
+
+  const addProxy = () =>
+    setDraft((d) => ({
+      ...d,
+      proxies: [...d.proxies, emptyProxyEntry()],
+      activeProxy: d.proxies.length,
+      // Picking a fresh entry is picking the manual mode.
+      proxy: { ...d.proxy, mode: "manual" },
+    }));
+
+  const removeActiveProxy = () =>
+    setDraft((d) => {
+      const proxies = d.proxies.filter((_, j) => j !== activeProxyIndex);
+      // With nothing left to point at, fall back to the system's proxy.
+      const mode = proxies.length === 0 ? "system" : d.proxy.mode;
+      return {
+        ...d,
+        proxies,
+        activeProxy: Math.max(0, Math.min(activeProxyIndex, proxies.length - 1)),
+        proxy: { ...d.proxy, mode },
+      };
+    });
+
   const save = () => {
     setError("");
-    const proxy = {
-      mode: ["system", "none", "manual"].includes(draft.proxy.mode) ? draft.proxy.mode : "system",
-      url: draft.proxy.url.trim(),
-      bypass: draft.proxy.bypass.trim(),
-    };
-    if (proxy.mode === "manual") {
-      let ok = false;
-      try {
-        const u = new URL(proxy.url);
-        ok = /^(https?|socks5h?):$/.test(u.protocol) && !!u.hostname;
-      } catch {
-        ok = false;
+    const mode = draft.proxy.mode === "none" || draft.proxy.mode === "manual" ? draft.proxy.mode : "system";
+    // Entries without an address cannot work and are dropped, like
+    // half-filled providers; the selection follows its entry.
+    const proxies: ProxyEntry[] = [];
+    let activeProxy = 0;
+    for (const [i, p] of draft.proxies.entries()) {
+      const entry: ProxyEntry = {
+        name: p.name.trim(),
+        url: p.url.trim(),
+        bypass: p.bypass.trim(),
+      };
+      if (!entry.url) {
+        if (mode === "manual" && i === activeProxyIndex) {
+          setError("请填写启用代理的代理地址");
+          setSection("proxy");
+          return;
+        }
+        continue;
       }
-      if (!ok) {
-        setError("代理地址无效，请填写如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080");
+      if (!validProxyURL(entry.url)) {
+        setError(`${proxyLabel(entry, i)}的代理地址无效，请填写如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080`);
         setSection("proxy");
         return;
       }
+      if (i === activeProxyIndex) activeProxy = proxies.length;
+      proxies.push(entry);
     }
+    // The effective proxy mirrors the entry in use, so the Go side and the
+    // WebView always see the switch the reader made.
+    const activeEntry = proxies[activeProxy];
+    const proxy: Config["proxy"] =
+      mode === "manual" && activeEntry
+        ? { mode, url: activeEntry.url, bypass: activeEntry.bypass }
+        : { mode: mode === "manual" ? "system" : mode, url: "", bypass: "" };
     const providers = draft.providers.filter((p) => p.baseUrl.trim() && p.model.trim());
     const engine = draft.engine === "logoscode" ? "logoscode" : "provider";
     if (engine === "provider" && providers.length === 0) {
@@ -410,6 +493,8 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
         extraArgs: draft.logoscode.extraArgs.trim(),
       },
       proxy,
+      proxies,
+      activeProxy,
       providers,
       resultFont: draft.resultFont,
       resultFontFallback: draft.resultFontFallback,
@@ -724,42 +809,86 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
 
               {section === "proxy" && (
                 <>
-                  <SectionHeader
-                    title="网络代理"
-                    hint="网页抓取走这里配置的代理；模型请求是否同样走它，由「模型代理」决定。需要 JS 渲染的页面在 macOS 14 及以上同样生效。"
-                  />
-                  <div className={styles.formGrid}>
-                    <SelectField
-                      label="模式"
-                      value={draft.proxy.mode}
-                      options={PROXY_MODES.map((m) => ({ value: m.value, label: m.label }))}
-                      onValueChange={(mode) => setDraft((d) => ({ ...d, proxy: { ...d.proxy, mode } }))}
+                  <div className={styles.panelHeaderRow}>
+                    <SectionHeader
+                      title="网络代理"
+                      hint="网页抓取走这里启用的代理；可保存多套代理配置，随时切换启用哪一套。模型请求是否同样走它，由「模型代理」决定。需要 JS 渲染的页面在 macOS 14 及以上同样生效。"
                     />
-                    {draft.proxy.mode === "manual" && (
-                      <>
-                        <Input
-                          label="代理地址"
-                          value={draft.proxy.url}
-                          placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
-                          onChange={(e) => setDraft((d) => ({ ...d, proxy: { ...d.proxy, url: e.target.value } }))}
-                        />
-                        <div className={styles.fieldSpan}>
-                          <Input
-                            label="跳过代理的域名"
-                            value={draft.proxy.bypass}
-                            placeholder="example.com, *.internal（可选）"
-                            onChange={(e) => setDraft((d) => ({ ...d, proxy: { ...d.proxy, bypass: e.target.value } }))}
-                          />
-                        </div>
-                      </>
-                    )}
+                    <Button size="sm" variant="secondary" onClick={addProxy}>
+                      <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                      添加代理
+                    </Button>
                   </div>
+                  {draft.proxies.length === 0 ? (
+                    <div className={styles.emptyState}>
+                      <Globe size={20} strokeWidth={1.6} className={styles.emptyStateIcon} aria-hidden="true" />
+                      <p className={styles.emptyStateTitle}>还没有代理配置</p>
+                      <p className={styles.emptyStateHint}>添加一套代理配置，网络不佳时可以随时切换启用。</p>
+                      <Button size="sm" variant="secondary" onClick={addProxy}>
+                        <Plus size={14} strokeWidth={2} aria-hidden="true" />
+                        添加第一个代理
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className={styles.providerPickerRow}>
+                      <SelectField
+                        label="当前启用"
+                        value={proxySelection}
+                        options={[
+                          ...PROXY_FIXED.map((m) => ({ value: m.value, label: m.label })),
+                          ...draft.proxies.map((p, i) => ({ value: String(i), label: proxyLabel(p, i) })),
+                        ]}
+                        onValueChange={(v) =>
+                          setDraft((d) =>
+                            v === "system" || v === "none"
+                              ? { ...d, proxy: { ...d.proxy, mode: v } }
+                              : {
+                                  ...d,
+                                  activeProxy: Number(v),
+                                  // Picking a proxy entry is picking the manual mode.
+                                  proxy: { ...d.proxy, mode: "manual" },
+                                },
+                          )
+                        }
+                      />
+                      {activeProxyEntry && (
+                        <Button variant="ghost" size="sm" className={styles.providerDelete} onClick={removeActiveProxy}>
+                          <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                          删除
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {activeProxyEntry && (
+                    <div className={styles.formGrid}>
+                      <Input
+                        label="名称"
+                        value={activeProxyEntry.name}
+                        placeholder="如 公司网络 / Clash"
+                        onChange={(e) => setProxyEntry(activeProxyIndex, { name: e.target.value })}
+                      />
+                      <Input
+                        label="代理地址"
+                        value={activeProxyEntry.url}
+                        placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:1080"
+                        onChange={(e) => setProxyEntry(activeProxyIndex, { url: e.target.value })}
+                      />
+                      <div className={styles.fieldSpan}>
+                        <Input
+                          label="跳过代理的域名"
+                          value={activeProxyEntry.bypass}
+                          placeholder="example.com, *.internal（可选）"
+                          onChange={(e) => setProxyEntry(activeProxyIndex, { bypass: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                  )}
                   <div className={styles.switchStack}>
                     <SwitchRow
                       checked={draft.modelProxy !== "off"}
                       onChange={(on) => setDraft((d) => ({ ...d, modelProxy: on ? "on" : "off" }))}
                       title="模型代理"
-                      hint="翻译与问答的模型请求也使用上面的代理配置；关闭后模型请求直连，不经过任何代理（logoscode 引擎不适用）。"
+                      hint="翻译与问答的模型请求也使用启用的代理配置；关闭后模型请求直连，不经过任何代理（logoscode 引擎不适用）。"
                     />
                   </div>
                 </>

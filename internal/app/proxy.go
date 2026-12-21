@@ -48,6 +48,58 @@ func normalizeProxy(p ProxyConfig) ProxyConfig {
 	return p
 }
 
+// ProxyEntry is one named proxy kept on file, so several can be prepared
+// at once and switched between as the situation calls for.
+type ProxyEntry struct {
+	// Name labels the entry in the settings list.
+	Name string `json:"name"`
+	// URL is the proxy address, in the forms ProxyConfig.URL takes.
+	URL string `json:"url"`
+	// Bypass lists hosts that go direct, like ProxyConfig.Bypass.
+	Bypass string `json:"bypass"`
+}
+
+// normalizeProxyList tidies the saved proxy list and points cfg.Proxy at the
+// active entry, so the effective proxy and the list cannot drift apart. An
+// entry without an address cannot work and is dropped. A settings file from
+// before the list existed seeds it from its single manual proxy, so an
+// existing setup keeps working and becomes switchable.
+func normalizeProxyList(cfg *Config) {
+	if len(cfg.Proxies) == 0 && cfg.Proxy.Mode == proxyManual && cfg.Proxy.URL != "" {
+		cfg.Proxies = []ProxyEntry{{URL: cfg.Proxy.URL, Bypass: cfg.Proxy.Bypass}}
+		cfg.ActiveProxy = 0
+	}
+	kept := make([]ProxyEntry, 0, len(cfg.Proxies))
+	active := 0
+	for i, e := range cfg.Proxies {
+		e.Name = strings.TrimSpace(e.Name)
+		e.URL = strings.TrimSpace(e.URL)
+		e.Bypass = strings.TrimSpace(e.Bypass)
+		if e.URL == "" {
+			continue
+		}
+		// Keep the selection on the same entry as entries fall away.
+		if i == cfg.ActiveProxy {
+			active = len(kept)
+		}
+		kept = append(kept, e)
+	}
+	cfg.Proxies = kept
+	cfg.ActiveProxy = active
+	cfg.Proxy = normalizeProxy(cfg.Proxy)
+	if cfg.Proxy.Mode != proxyManual {
+		return
+	}
+	if len(kept) == 0 {
+		// Manual mode has nothing to point at; fall back to the system's.
+		cfg.Proxy = ProxyConfig{Mode: proxySystem}
+		return
+	}
+	// The list is the truth: the effective proxy mirrors its active entry.
+	e := kept[cfg.ActiveProxy]
+	cfg.Proxy = ProxyConfig{Mode: proxyManual, URL: e.URL, Bypass: e.Bypass}
+}
+
 // validateProxy rejects a manual proxy that cannot be used.
 func validateProxy(p ProxyConfig) error {
 	if p.Mode != proxyManual {
