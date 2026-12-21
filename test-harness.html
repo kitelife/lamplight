@@ -53,7 +53,8 @@
               };
             case "Settings.Save":
               return;
-            case "Docs.Fetch": {
+            case "Docs.Fetch":
+            case "Docs.FetchFresh": {
               const url = args[0];
               return { url, html: ARTICLE, title: "Harness Article" };
             }

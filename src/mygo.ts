@@ -195,6 +195,14 @@ export const Docs = {
     return call("Docs.Fetch", rawURL);
   },
   /**
+   * FetchFresh downloads the page at rawURL again, bypassing the recent-page
+   * cache that Fetch keeps. Reloading a page asks for this so a short network
+   * failure can be retried and a loaded page can be refreshed.
+   */
+  fetchFresh(rawURL: string): Promise<FetchedDoc> {
+    return call("Docs.FetchFresh", rawURL);
+  },
+  /**
    * GetCachedMarkdown returns the page cached for address when it was rendered
    * from the same source and rendering version; "" when there is no such page.
    */
@@ -461,4 +469,10 @@ export const events = {
   shellFiles: event<string[]>("shell:files"),
   /** ShellReader toggles reader mode on the active HTML tab. */
   shellReader: event<boolean>("shell:reader"),
+  /**
+   * ShellReload retries loading the active tab's document. The web view's
+   * own Reload item would reload the app page, so the native context menu
+   * sends its click here instead.
+   */
+  shellReload: event<boolean>("shell:reload"),
 } as const;

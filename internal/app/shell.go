@@ -31,6 +31,10 @@ var (
 	ShellFiles = mygo.NewEvent[[]string]("shell:files")
 	// ShellReader toggles reader mode on the active HTML tab.
 	ShellReader = mygo.NewEvent[bool]("shell:reader")
+	// ShellReload retries loading the active tab's document. The web view's
+	// own Reload item would reload the app page, so the native context menu
+	// sends its click here instead.
+	ShellReload = mygo.NewEvent[bool]("shell:reload")
 )
 
 var (

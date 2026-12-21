@@ -106,6 +106,19 @@ func (d *Docs) cachedPage(url string) (FetchedDoc, bool) {
 	return entry.doc, true
 }
 
+// forgetPage drops a cached page, so a failed fresh fetch cannot fall back
+// to the stale copy on the next ordinary fetch.
+func (d *Docs) forgetPage(url string) {
+	d.pagesMu.Lock()
+	defer d.pagesMu.Unlock()
+	entry, ok := d.pages[url]
+	if !ok {
+		return
+	}
+	delete(d.pages, url)
+	d.pagesSize -= len(entry.doc.HTML)
+}
+
 // rememberPage caches a fetched page. Local files are left out: they are
 // cheap to read and may change under the reader's feet.
 func (d *Docs) rememberPage(url string, doc FetchedDoc) {
@@ -189,12 +202,25 @@ const fetchLimit = 32 << 20 // 32 MiB
 // that JavaScript builds is rendered in a hidden window first (see
 // Renderer), so the reader gets its content rather than an empty shell.
 func (d *Docs) Fetch(ctx context.Context, rawURL string) (FetchedDoc, error) {
+	return d.fetch(ctx, rawURL, false)
+}
+
+// FetchFresh downloads the page at rawURL again, bypassing the recent-page
+// cache that Fetch keeps. Reloading a page asks for this so a short network
+// failure can be retried and a loaded page can be refreshed.
+func (d *Docs) FetchFresh(ctx context.Context, rawURL string) (FetchedDoc, error) {
+	return d.fetch(ctx, rawURL, true)
+}
+
+func (d *Docs) fetch(ctx context.Context, rawURL string, fresh bool) (FetchedDoc, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return FetchedDoc{}, errors.New("请输入合法的 http(s) URL")
 	}
 
-	if doc, ok := d.cachedPage(u.String()); ok {
+	if fresh {
+		d.forgetPage(u.String())
+	} else if doc, ok := d.cachedPage(u.String()); ok {
 		return doc, nil
 	}
 

@@ -93,6 +93,9 @@ type FetchedDocResult = {
 const docsFetch = (url: string): Promise<FetchedDocResult> =>
   inApp ? Docs.fetch(url) : mockFetch(url);
 
+const docsFetchFresh = (url: string): Promise<FetchedDocResult> =>
+  inApp ? Docs.fetchFresh(url) : mockFetch(url);
+
 const docsOpenDocument = (): Promise<string> =>
   inApp ? Docs.openDocument() : mockOpenDocument();
 
@@ -552,9 +555,10 @@ export default function App() {
     [loadEpub, loadLocalHtml, loadMarkdown, loadPdf],
   );
 
-  /** Load a web page into a tab: fetch through Go, sanitize, show in the iframe. */
+  /** Load a web page into a tab: fetch through Go, sanitize, show in the iframe.
+   *  `fresh` bypasses Go's recent-page cache for a retry or refresh. */
   const loadUrl = useCallback(
-    (tabId: number, rawUrl: string, keepLock = false) => {
+    (tabId: number, rawUrl: string, keepLock = false, fresh = false) => {
       setAnthologyOpen(false);
       let url = rawUrl.trim();
       if (!url) return;
@@ -580,7 +584,7 @@ export default function App() {
         pdf: undefined,
       });
       patchTitle(tabId, url);
-      docsFetch(url)
+      (fresh ? docsFetchFresh : docsFetch)(url)
         .then(async (doc) => {
           const address = doc.localPath || doc.url;
           if (doc.format === "markdown") {
@@ -601,6 +605,30 @@ export default function App() {
         );
     },
     [patchTab, patchTitle, loadGuide, loadLocalPath, showMarkdown, unlockTitle],
+  );
+
+  /** Retry loading a tab's document: a failed web fetch, a refreshed page,
+   *  or a local file read again, keeping the reader's own title. */
+  const reloadTab = useCallback(
+    (tabId: number) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab || tab.kind === "start" || !tab.url) return;
+      if (tab.url === GUIDE_URL) {
+        loadGuide(tabId, true);
+        return;
+      }
+      if (tab.kind === "pdf") {
+        void loadPdf(tabId, tab.url, true);
+        return;
+      }
+      const local = localFilePath(tab.url);
+      if (local) {
+        loadLocalPath(tabId, local, true);
+        return;
+      }
+      loadUrl(tabId, tab.url, true, true);
+    },
+    [loadGuide, loadLocalPath, loadPdf, loadUrl],
   );
 
   /** Ask for a document; its kind is detected from the picked file. */
@@ -1409,6 +1437,14 @@ export default function App() {
     });
   }, [loadUrl]);
 
+  useEffect(() => {
+    if (!nativeBar) return;
+    return events.shellReload.on(() => {
+      const tab = tabsRef.current.find((t) => t.id === activeIdRef.current);
+      if (tab) reloadTab(tab.id);
+    });
+  }, [reloadTab]);
+
   // Only a plain HTML document has a page body for reader mode to lay out.
   // Markdown and EPUB already carry the reader's own typography.
   const readerReady =
@@ -1555,6 +1591,7 @@ export default function App() {
               removedResult={tab.id === activeId ? removedResult : null}
               clearedResults={tab.id === activeId ? clearedResults : null}
               onPatch={patchTab}
+              onReload={reloadTab}
               onOpenFile={openDocument}
               recent={recent}
               openKeys={openKeys}
@@ -1928,6 +1965,7 @@ interface TabContentProps {
   removedResult: { id: number; ts: number } | null;
   clearedResults: { ts: number } | null;
   onPatch: (tabId: number, patch: Partial<Tab>) => void;
+  onReload: (tabId: number) => void;
   onOpenFile: (tabId: number) => void;
   recent: RecentDoc[];
   openKeys: Set<string>;
@@ -1996,6 +2034,7 @@ const TabContent = memo(function TabContent(props: TabContentProps) {
                   clearedResults={props.clearedResults}
                   onScrolledDown={setScrolledDown}
                   toTop={toTop}
+                  onReload={() => props.onReload(tab.id)}
                 />
               ) : tab.pdf ? (
                 <Suspense fallback={<div className={styles.docLoading}>正在加载 PDF 组件…</div>}>
@@ -2013,12 +2052,16 @@ const TabContent = memo(function TabContent(props: TabContentProps) {
                     onScrolledDown={setScrolledDown}
                     toTop={toTop}
                     onOpenExternal={openExternal}
+                    onReload={() => props.onReload(tab.id)}
                   />
                 </Suspense>
               ) : tab.loadError ? (
                 <div className={styles.docError}>
                   <p className={styles.docErrorTitle}>无法加载 PDF</p>
                   <p className={styles.docErrorText}>{tab.loadError}</p>
+                  <button type="button" className={styles.docRetry} onClick={() => props.onReload(tab.id)}>
+                    重试
+                  </button>
                 </div>
               ) : (
                 <div className={styles.docLoading}>正在加载 PDF…</div>

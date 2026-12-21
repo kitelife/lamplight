@@ -629,6 +629,23 @@
   word-break: break-all;
 }
 
+.docRetry {
+  margin-top: 16px;
+  padding: 6px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.docRetry:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .paneBanner {
   position: sticky;
   top: 8px;

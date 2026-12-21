@@ -52,6 +52,8 @@ interface Props {
   /** Open a link that lives outside the document, such as a URL entry in
    *  its outline. */
   onOpenExternal: (url: string) => void;
+  /** Retry loading the document after a failed read or decode. */
+  onReload: () => void;
 }
 
 type PdfOutlineNode = Awaited<ReturnType<PDFDocumentProxy["getOutline"]>>[number];
@@ -142,6 +144,7 @@ export function PdfView({
   onScrolledDown,
   toTop,
   onOpenExternal,
+  onReload,
 }: Props) {
   const paneRef = useRef<HTMLDivElement>(null);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
@@ -557,6 +560,9 @@ export function PdfView({
           <div className={styles.docError}>
             <p className={styles.docErrorTitle}>无法打开 PDF</p>
             <p className={styles.docErrorText}>{error}</p>
+            <button type="button" className={styles.docRetry} onClick={onReload}>
+              重试
+            </button>
           </div>
         )}
         {textInfo === "none" && (

@@ -117,6 +117,8 @@ interface Props {
   onScrolledDown: (down: boolean) => void;
   /** Scroll back to the start of the document when the signal changes. */
   toTop: { ts: number } | null;
+  /** Retry loading the document after a failed fetch. */
+  onReload: () => void;
 }
 
 /** How the sanitized page is shown. Sandboxed first; plain if the engine
@@ -179,6 +181,7 @@ export function HtmlView({
   markColor,
   onScrolledDown,
   toTop,
+  onReload,
 }: Props) {
   const paneRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -778,6 +781,9 @@ export function HtmlView({
           <div className={styles.docError}>
             <p className={styles.docErrorTitle}>无法加载页面</p>
             <p className={styles.docErrorText}>{tab.loadError}</p>
+            <button type="button" className={styles.docRetry} onClick={onReload}>
+              重试
+            </button>
           </div>
         ) : tab.html ? (
           <iframe

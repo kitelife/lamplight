@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -164,6 +165,39 @@ func TestFetchCachesPages(t *testing.T) {
 	}
 	if second.Title != first.Title || second.HTML != first.HTML {
 		t.Fatal("cached document differs from the fetched one")
+	}
+}
+
+func TestFetchFreshBypassesCache(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, "<html><head><title>版本%d</title></head><body><p>Article</p></body></html>", hits)
+	}))
+	t.Cleanup(server.Close)
+
+	docs := newDocs(nil)
+	first, err := docs.Fetch(context.Background(), server.URL+"/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := docs.FetchFresh(context.Background(), server.URL+"/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits != 2 {
+		t.Fatalf("server hits = %d, want 2 (fresh fetch should bypass cache)", hits)
+	}
+	if first.Title == fresh.Title {
+		t.Fatalf("fresh fetch returned cached title %q", fresh.Title)
+	}
+	cached, err := docs.Fetch(context.Background(), server.URL+"/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits != 2 || cached.Title != fresh.Title {
+		t.Fatalf("after fresh fetch: hits = %d, title = %q, want cached %q", hits, cached.Title, fresh.Title)
 	}
 }
 

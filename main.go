@@ -402,6 +402,16 @@ func showMainWindow() {
 				// refused the page, or a reload that raced a dying process.
 				log.Printf("lamplight: page load failed: %v", loadErr)
 			})
+			// The web view's Reload item would reload the app's own page and
+			// lose the reading session. A reload here retries the active
+			// tab's document instead; fetching is the page's job.
+			page.OnContextMenu(func(e *mygo.ContextMenuEvent) {
+				if item := e.Menu.ItemByID(mygo.ContextMenuReload); item != nil {
+					item.Click = func(*mygo.MenuItem, *mygo.Window) {
+						_ = app.ShellReload.Broadcast(true)
+					}
+				}
+			})
 		}
 		// A file dropped anywhere on the window opens in the reader. The
 		// native surface may take the drop before the page does, so its
