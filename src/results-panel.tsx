@@ -310,7 +310,7 @@ const ResultCard = memo(function ResultCard({
       onMouseLeave={() => onHover(null)}
     >
       <header className={styles.cardHeader}>
-        <button className={styles.cardLabel} onClick={() => onActivate(result.id)} title="定位到原文">
+        <button type="button" className={styles.cardLabel} onClick={() => onActivate(result.id)} title="定位到原文">
           <span className={styles.cardIndex}>{index}</span>
           <span className={styles.cardKind}>
             {result.scope === "document" ? `正文${KIND_LABEL[result.kind]}` : KIND_LABEL[result.kind]}
@@ -332,6 +332,7 @@ const ResultCard = memo(function ResultCard({
             </button>
           )}
           <button
+            type="button"
             className={styles.cardCollapse}
             onClick={() => setCollapsed((v) => !v)}
             title={collapsed ? "展开" : "收起"}
@@ -342,6 +343,7 @@ const ResultCard = memo(function ResultCard({
           </button>
           {result.kind === "note" && onUpdateNote && !editing && (
             <button
+              type="button"
               className={styles.cardEdit}
               onClick={() => {
                 setDraft(result.content);
@@ -353,14 +355,29 @@ const ResultCard = memo(function ResultCard({
               编辑
             </button>
           )}
-          <button className={styles.cardRemove} onClick={() => onRemove(result.id)} title="删除">
+          <button
+            type="button"
+            className={styles.cardRemove}
+            onClick={() => onRemove(result.id)}
+            title="删除"
+            aria-label="删除结果"
+          >
             ×
           </button>
         </div>
       </header>
       <p
         className={styles.cardSource}
+        role={result.scope === "document" ? undefined : "button"}
+        tabIndex={result.scope === "document" ? undefined : 0}
         onClick={result.scope === "document" ? undefined : () => onActivate(result.id)}
+        onKeyDown={(e) => {
+          if (result.scope === "document") return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onActivate(result.id);
+          }
+        }}
         title={result.scope === "document" ? "整篇文档正文" : "点击定位原文"}
       >
         {result.scope === "document"

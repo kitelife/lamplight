@@ -143,11 +143,28 @@ EPUB 解压有目录数和字节数上限；前端将 html-view / results-panel 
 
 ### P2-1 UI、可访问性与双端工具栏
 
-- [ ] **共享命令层**：原生 `nativeBar` 与网页 header 维护两套工具栏/事件
-  同步，建议抽取统一命令定义。
-- [ ] **可访问性审计**：部分按钮只有 `title` 无 `aria-label`（如设置按钮、
-  标签关闭按钮）；补充键盘快捷键（新建/关闭标签、打开文件、缩放、reader）
-  和焦点/菜单语义检查。
+- [x] **共享命令层**：
+  - 根目录 `commands.json` 统一声明命令 id、中文文案与快捷键；Go 侧
+    `commands.go` 用 `go:embed` 读取，前端 `src/commands.ts` 直接导入，
+    原生标题栏、网页 header、macOS「文件 / 显示」菜单和快捷键共享同一份定义。
+  - 原 `shell:anthology / history / settings / reader / reload` 分散事件合并为
+    `ShellCommand`（`shell:command`）与前端 `runCommand` 单处分发；工具栏按钮
+    不再各自维护 toggle 逻辑。
+  - 新增命令与快捷键：新建/关闭标签页、打开文件、重新加载、阅读模式、
+    放大/缩小/重置缩放、聚焦地址栏。macOS 由应用菜单 accelerator 触发，
+    Linux/Windows 由原生窗口快捷键兜底，浏览器模式由页面 keydown 处理；
+    地址栏文档打开后的原生/网页行为保持一致。
+- [x] **可访问性审计**：
+  - 图标按钮补齐 `aria-label`：设置、标签关闭、结果删除、对话框关闭等；
+    工具按钮通过 `title` 附带平台化快捷键提示，并设置 `aria-keyshortcuts`。
+  - 表单与状态语义补齐：开关 `aria-label`、步进器输入与加减按钮标签、
+    颜色色板标签、正文宽度滑块 `aria-label` / `aria-valuetext`；阅读历史
+    「已打开」圆点提供可访问名称。
+  - 侧栏标签使用 `aria-current` 标记当前页，右键菜单打开自动聚焦第一项并支持
+    ↑/↓/Home/End/Esc 与焦点归还；分隔条可聚焦并支持方向键调整结果栏宽度；
+    结果来源文本支持 Enter/Space 定位原文；划选工具条与结果面板补齐
+    toolbar/dialog 语义。
+  - 快捷键与双端工具栏说明已写入 `USAGE.md`。
 
 ### P2-2 测试与发布
 
@@ -161,8 +178,9 @@ EPUB 解压有目录数和字节数上限；前端将 html-view / results-panel 
 
 ## 三、已完成项验收记录
 
-- `GOCACHE=/tmp/lamplight-gocache go test ./internal/app -count=1` 通过
-  （含本地资源白名单、渲染失败回退与 JS 页面判定回归测试）。
+- `GOCACHE=/tmp/lamplight-gocache go test ./... -count=1` 通过（含共享命令
+  定义与快捷键显示测试、本地资源白名单、渲染失败回退与 JS 页面判定回归测试）。
+- `go vet ./...` 通过。
 - `bun run typecheck` 通过（含 `scripts/render-version.mjs --check`）。
 - `bun run build:web` 通过。
 

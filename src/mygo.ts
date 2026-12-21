@@ -457,12 +457,13 @@ export const Shell = {
 export const events = {
   /** ShellNavigate opens a URL in the page's active tab. */
   shellNavigate: event<string>("shell:navigate"),
-  /** ShellAnthology toggles the anthology page. */
-  shellAnthology: event<boolean>("shell:anthology"),
-  /** ShellHistory toggles the reading history column. */
-  shellHistory: event<boolean>("shell:history"),
-  /** ShellSettings opens the settings dialog. */
-  shellSettings: event<boolean>("shell:settings"),
+  /**
+   * ShellCommand runs one of the shared reader commands (commands.json):
+   * newTab, closeTab, openFile, reload, reader, zoomIn/Out/Reset,
+   * anthology, history, settings. The native toolbar, macOS menus and
+   * keyboard shortcuts all go through the page's single dispatcher.
+   */
+  shellCommand: event<string>("shell:command"),
   /**
    * ShellGuide opens the usage guide in a tab. The menu bar and the tray
    * menu ask for it; the page renders the guide it ships with.
@@ -474,12 +475,4 @@ export const events = {
    * and the page opens them by their kind.
    */
   shellFiles: event<string[]>("shell:files"),
-  /** ShellReader toggles reader mode on the active HTML tab. */
-  shellReader: event<boolean>("shell:reader"),
-  /**
-   * ShellReload retries loading the active tab's document. The web view's
-   * own Reload item would reload the app page, so the native context menu
-   * sends its click here instead.
-   */
-  shellReload: event<boolean>("shell:reload"),
 } as const;

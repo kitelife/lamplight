@@ -65,12 +65,19 @@ export function FavoriteTagsDialog({
       <div
         className={styles.modal + " " + styles.tagModal}
         role="dialog"
+        aria-modal="true"
         aria-label={mode === "collect" ? "收藏并加标签" : "编辑收藏标签"}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <header className={styles.modalHeader}>
           <h2>{mode === "collect" ? "收藏并加标签" : "编辑收藏标签"}</h2>
-          <button type="button" className={styles.cardRemove} onClick={onClose} title="关闭">
+          <button
+            type="button"
+            className={styles.cardRemove}
+            onClick={onClose}
+            title="关闭"
+            aria-label="关闭对话框"
+          >
             ×
           </button>
         </header>

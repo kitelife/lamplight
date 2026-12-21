@@ -162,9 +162,7 @@ func (s *nativeShell) view(c *ui.Context) {
 	bar := c.TitleBar()
 	t := c.Theme()
 	full := s.fullScreen()
-	if full {
-		s.fullScreenShortcuts(c)
-	}
+	s.windowShortcuts(c, full)
 	ui.Column(c).Fill().Children(func() {
 		if !full {
 			s.titleBar(c, bar, t, true)
@@ -181,19 +179,36 @@ func (s *nativeShell) view(c *ui.Context) {
 	}
 }
 
-// fullScreenShortcuts sets the keys of the hidden title bar: Cmd+L brings
-// it back and puts the keyboard in the address field, as a browser's does,
-// and Escape, while the keyboard brought it, puts it away again.
-func (s *nativeShell) fullScreenShortcuts(c *ui.Context) {
+// windowShortcuts binds the reader's keyboard shortcuts. The native toolbar
+// and the page share commands.json, so a shortcut asks the page to run the
+// same command the web header uses. On macOS the app menu carries the
+// accelerators; elsewhere the window shortcuts do.
+func (s *nativeShell) windowShortcuts(c *ui.Context, full bool) {
+	// Cmd+L brings the address field into focus, revealing the title bar
+	// first when the window is full screen, as a browser's does.
 	c.OnWindowShortcut(ui.Cmd, ui.KeyL, func() {
-		s.revealed = true
-		s.keyboard = true
+		if full {
+			s.revealed = true
+			s.keyboard = true
+		}
 		s.focusField = true
 		invalidateWindow()
 	})
-	if s.revealed && s.keyboard {
+	if full && s.revealed && s.keyboard {
 		c.OnWindowShortcut(0, ui.KeyEscape, func() { s.hideKeyboardBar() })
 	}
+	if runtime.GOOS == "darwin" {
+		return
+	}
+	c.OnWindowShortcut(ui.Cmd, ui.KeyT, func() { broadcastCommand("newTab") })
+	c.OnWindowShortcut(ui.Cmd, ui.KeyW, func() { broadcastCommand("closeTab") })
+	c.OnWindowShortcut(ui.Cmd, ui.KeyO, func() { broadcastCommand("openFile") })
+	c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() { broadcastCommand("reload") })
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyR, func() { broadcastCommand("reader") })
+	c.OnWindowShortcut(ui.Cmd, ui.KeyEqual, func() { broadcastCommand("zoomIn") })
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { broadcastCommand("zoomIn") })
+	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { broadcastCommand("zoomOut") })
+	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { broadcastCommand("zoomReset") })
 }
 
 // hideKeyboardBar hides the title bar the keyboard brought back, and gives
@@ -312,7 +327,7 @@ func (s *nativeShell) titleBar(c *ui.Context, bar ui.TitleBar, t *ui.Theme, inLa
 			right := t.Space(0.75)
 			if external {
 				// The open button is the field's rightmost button.
-				open := iconButton(c, openIcon, "用默认应用打开", "用默认应用打开").
+				open := iconButton(c, openIcon, commandLabel("openExternal"), commandTip("openExternal")).
 					Absolute().Right(right).Top(0).Bottom(0)
 				if open.Clicked() {
 					if err := shellSvc.OpenDocument(s.address); err != nil {
@@ -323,25 +338,25 @@ func (s *nativeShell) titleBar(c *ui.Context, bar ui.TitleBar, t *ui.Theme, inLa
 			}
 			if s.readerAvailable {
 				// Reader mode stands to the left of the open button.
-				reader := iconButton(c, readerIcon, "阅读模式", "阅读模式")
+				reader := iconButton(c, readerIcon, commandLabel("reader"), commandTip("reader"))
 				if s.readerActive {
 					reader = reader.Background(t.SurfacePressed).TextColor(t.Accent)
 				}
 				reader = reader.AccessSelected(s.readerActive).Absolute().Right(right).Top(0).Bottom(0)
 				if reader.Clicked() {
-					_ = app.ShellReader.Broadcast(true)
+					broadcastCommand("reader")
 				}
 			}
 		})
 		ui.Row(c).Gap(4).Padding(0, 0, 0, toolbarGap).Children(func() {
-			if iconButton(c, anthologyIcon, "文选", "文选").Clicked() {
-				_ = app.ShellAnthology.Broadcast(true)
+			if iconButton(c, anthologyIcon, commandLabel("anthology"), commandTip("anthology")).Clicked() {
+				broadcastCommand("anthology")
 			}
-			if iconButton(c, historyIcon, "阅读历史", "阅读历史").Clicked() {
-				_ = app.ShellHistory.Broadcast(true)
+			if iconButton(c, historyIcon, commandLabel("history"), commandTip("history")).Clicked() {
+				broadcastCommand("history")
 			}
-			if iconButton(c, settingsIcon, "设置", "设置").Clicked() {
-				_ = app.ShellSettings.Broadcast(true)
+			if iconButton(c, settingsIcon, commandLabel("settings"), commandTip("settings")).Clicked() {
+				broadcastCommand("settings")
 			}
 		})
 	})
@@ -408,7 +423,7 @@ func showMainWindow() {
 			page.OnContextMenu(func(e *mygo.ContextMenuEvent) {
 				if item := e.Menu.ItemByID(mygo.ContextMenuReload); item != nil {
 					item.Click = func(*mygo.MenuItem, *mygo.Window) {
-						_ = app.ShellReload.Broadcast(true)
+						broadcastCommand("reload")
 					}
 				}
 			})
@@ -460,18 +475,44 @@ func showGuide() {
 	_ = app.ShellGuide.Broadcast(true)
 }
 
-// setUpAppMenu installs the application menu, which carries the usage
-// guide beside the standard roles. Elsewhere the tray menu holds the same
-// entry, so Linux and Windows keep their windows free of a menu bar.
+// setUpAppMenu installs the application menu, with the reader's commands in
+// File and View beside the standard roles. The items share commands.json
+// with the toolbar, so labels and accelerators stay in step. Elsewhere the
+// tray menu holds the usage guide and Linux and Windows keep their windows
+// free of a menu bar.
 func setUpAppMenu() {
 	if runtime.GOOS != "darwin" {
 		return
 	}
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
-		{Role: mygo.RoleFileMenu},
+		{
+			Label: "文件",
+			Submenu: []*mygo.MenuItem{
+				commandMenuItem("newTab"),
+				commandMenuItem("closeTab"),
+				mygo.Separator(),
+				commandMenuItem("openFile"),
+				mygo.Separator(),
+				// Closing a tab is Cmd+W; the window keeps Shift to hide it.
+				{Role: mygo.RoleClose, Label: "隐藏窗口", Accelerator: "CmdOrCtrl+Shift+W"},
+			},
+		},
 		{Role: mygo.RoleEditMenu},
-		{Role: mygo.RoleViewMenu},
+		{
+			Label: "显示",
+			Submenu: []*mygo.MenuItem{
+				commandMenuItem("reader"),
+				commandMenuItem("reload"),
+				mygo.Separator(),
+				commandMenuItem("zoomIn"),
+				commandMenuItem("zoomOut"),
+				commandMenuItem("zoomReset"),
+				mygo.Separator(),
+				{Role: mygo.RoleToggleFullScreen},
+				{Role: mygo.RoleToggleDevTools},
+			},
+		},
 		{Role: mygo.RoleWindowMenu},
 		{
 			Role: mygo.RoleHelp,

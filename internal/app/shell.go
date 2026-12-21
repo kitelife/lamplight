@@ -16,12 +16,11 @@ import (
 var (
 	// ShellNavigate opens a URL in the page's active tab.
 	ShellNavigate = mygo.NewEvent[string]("shell:navigate")
-	// ShellAnthology toggles the anthology page.
-	ShellAnthology = mygo.NewEvent[bool]("shell:anthology")
-	// ShellHistory toggles the reading history column.
-	ShellHistory = mygo.NewEvent[bool]("shell:history")
-	// ShellSettings opens the settings dialog.
-	ShellSettings = mygo.NewEvent[bool]("shell:settings")
+	// ShellCommand runs one of the shared reader commands (commands.json):
+	// newTab, closeTab, openFile, reload, reader, zoomIn/Out/Reset,
+	// anthology, history, settings. The native toolbar, macOS menus and
+	// keyboard shortcuts all go through the page's single dispatcher.
+	ShellCommand = mygo.NewEvent[string]("shell:command")
 	// ShellGuide opens the usage guide in a tab. The menu bar and the tray
 	// menu ask for it; the page renders the guide it ships with.
 	ShellGuide = mygo.NewEvent[bool]("shell:guide")
@@ -29,12 +28,6 @@ var (
 	// take a drop before the page sees it, so the window reports the paths
 	// and the page opens them by their kind.
 	ShellFiles = mygo.NewEvent[[]string]("shell:files")
-	// ShellReader toggles reader mode on the active HTML tab.
-	ShellReader = mygo.NewEvent[bool]("shell:reader")
-	// ShellReload retries loading the active tab's document. The web view's
-	// own Reload item would reload the app page, so the native context menu
-	// sends its click here instead.
-	ShellReload = mygo.NewEvent[bool]("shell:reload")
 )
 
 var (

@@ -52,6 +52,8 @@ export function SelectionToolbar({ sel, paneWidth, onTranslate, onAsk, onNote, o
       ref={toolbarRef}
       className={styles.selToolbar}
       data-lp-toolbar=""
+      role="toolbar"
+      aria-label="划选操作"
       style={{ left, top: Math.max(8, top), width }}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => {

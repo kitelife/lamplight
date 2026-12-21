@@ -103,7 +103,14 @@ export function HistoryPanel({
                   <span className={styles.historyRow}>
                     <span className={styles.historyKind}>{kindLabel(doc)}</span>
                     <span className={styles.historyName}>{doc.title || baseName(doc.url)}</span>
-                    {open && <span className={styles.historyOpenDot} title="已在标签页中打开" />}
+                    {open && (
+                      <span
+                        className={styles.historyOpenDot}
+                        title="已在标签页中打开"
+                        role="img"
+                        aria-label="已在标签页中打开"
+                      />
+                    )}
                   </span>
                   <span className={styles.historyMeta}>
                     {doc.resultCount > 0 ? `${doc.resultCount} 条结果 · ` : ""}

@@ -1,0 +1,15 @@
+[
+  { "id": "navigate", "label": "打开地址", "shortcut": "CmdOrCtrl+L" },
+  { "id": "newTab", "label": "新建标签页", "shortcut": "CmdOrCtrl+T" },
+  { "id": "closeTab", "label": "关闭标签页", "shortcut": "CmdOrCtrl+W" },
+  { "id": "openFile", "label": "打开文件", "shortcut": "CmdOrCtrl+O" },
+  { "id": "reload", "label": "重新加载", "shortcut": "CmdOrCtrl+R" },
+  { "id": "reader", "label": "阅读模式", "shortcut": "CmdOrCtrl+Shift+R" },
+  { "id": "zoomIn", "label": "放大", "shortcut": "CmdOrCtrl+=" },
+  { "id": "zoomOut", "label": "缩小", "shortcut": "CmdOrCtrl+-" },
+  { "id": "zoomReset", "label": "重置缩放", "shortcut": "CmdOrCtrl+0" },
+  { "id": "anthology", "label": "文选", "shortcut": "" },
+  { "id": "history", "label": "阅读历史", "shortcut": "" },
+  { "id": "settings", "label": "设置", "shortcut": "" },
+  { "id": "openExternal", "label": "用默认应用打开", "shortcut": "" }
+]

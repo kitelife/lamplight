@@ -30,6 +30,8 @@ export function SideTabItem({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const tabButtonRef = useRef<HTMLButtonElement>(null);
   const cancelled = useRef(false);
 
   useEffect(() => {
@@ -38,11 +40,21 @@ export function SideTabItem({
     inputRef.current?.select();
   }, [editing]);
 
+  // Opening a menu moves focus into it, as an assistive reader expects of a
+  // menu; Escape closes it and puts focus back on the tab.
+  useEffect(() => {
+    if (!menu) return;
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+  }, [menu]);
+
   // Escape closes the menu wherever the focus is.
   useEffect(() => {
     if (!menu) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(null);
+      if (e.key === "Escape") {
+        setMenu(null);
+        tabButtonRef.current?.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -103,11 +115,24 @@ export function SideTabItem({
           }}
         />
       ) : (
-        <button className={styles.sideTabButton} onClick={() => onSelect(tab.id)} title={tab.url || tab.title}>
+        <button
+          ref={tabButtonRef}
+          type="button"
+          className={styles.sideTabButton}
+          onClick={() => onSelect(tab.id)}
+          title={tab.url || tab.title}
+          aria-current={active ? "page" : undefined}
+        >
           <span className={styles.sideTabTitle}>{tab.loading ? "加载中…" : tab.title}</span>
         </button>
       )}
-      <button className={styles.sideTabClose} onClick={() => onClose(tab.id)} title="关闭标签页">
+      <button
+        type="button"
+        className={styles.sideTabClose}
+        onClick={() => onClose(tab.id)}
+        title="关闭标签页"
+        aria-label={`关闭标签页：${tab.title}`}
+      >
         ×
       </button>
       {menu && (
@@ -121,10 +146,27 @@ export function SideTabItem({
             }}
           />
           <div
+            ref={menuRef}
             className={styles.tabMenu}
             role="menu"
+            aria-label={`标签页操作：${tab.title}`}
             style={{ left: menu.x, top: menu.y }}
             onContextMenu={(e) => e.preventDefault()}
+            onKeyDown={(e) => {
+              const items = menuRef.current
+                ? [...menuRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+                : [];
+              if (items.length === 0) return;
+              const current = items.indexOf(document.activeElement as HTMLButtonElement);
+              let next = -1;
+              if (e.key === "ArrowDown") next = (current + 1) % items.length;
+              else if (e.key === "ArrowUp") next = (current - 1 + items.length) % items.length;
+              else if (e.key === "Home") next = 0;
+              else if (e.key === "End") next = items.length - 1;
+              if (next < 0) return;
+              e.preventDefault();
+              items[next]?.focus();
+            }}
           >
             {canFavorite && !favorited && (
               <button

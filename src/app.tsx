@@ -56,6 +56,15 @@ import { selectionMarkup } from "@/doc-markup";
 import { DEFAULT_RESULT_FONT_SIZE } from "@/result-font";
 import { DEFAULT_DOC_WIDTH, clampDocWidth } from "@/doc-width";
 import { DEFAULT_DOC_FONT_SIZE, clampDocFontSize } from "@/doc-font";
+import { clampZoom } from "@/zoom";
+import {
+  commandAriaKeyshortcuts,
+  commandLabel,
+  commandTitle,
+  isMacPlatform,
+  matchCommandShortcut,
+  type CommandId,
+} from "@/commands";
 import { applyTheme, normalizeTheme, type Appearance } from "@/theme";
 import { applyMarkStyle } from "@/mark-style";
 import type { DocImage, ResultItem, ResultTurn, Tab } from "@/types";
@@ -238,6 +247,8 @@ export default function App() {
   const savedLayout = useRef("");
   /** The last dropped batch, so two reports of one drop open one tab. */
   const lastDropRef = useRef({ key: "", at: 0 });
+  /** The web header's address field, focused by the navigate command. */
+  const addressInputRef = useRef<HTMLInputElement>(null);
   /** Model requests still running, so a card can be stopped, retried,
    *  removed or its tab closed without leaving the provider generating. */
   const activeStreams = useRef(new Map<string, { stream: LlmStream; cancelled: boolean }>());
@@ -1518,7 +1529,11 @@ export default function App() {
       const closing = tabsRef.current.find((t) => t.id === id);
       if (closing) recordRecent(closing);
       setTabs((ts) => {
-        if (ts.length === 1) return [makeTab()];
+        if (ts.length === 1) {
+          const fresh = makeTab();
+          setActiveId(fresh.id);
+          return [fresh];
+        }
         const idx = ts.findIndex((t) => t.id === id);
         const next = ts.filter((t) => t.id !== id);
         setActiveId((cur) => (cur === id ? (next[Math.min(idx, next.length - 1)] ?? next[0]!).id : cur));
@@ -1526,6 +1541,82 @@ export default function App() {
       });
     },
     [recordRecent, cancelStreams],
+  );
+
+  /** Open a new start tab, leaving any full-area page. */
+  const newTab = useCallback(() => {
+    const t = makeTab();
+    setAnthologyOpen(false);
+    setTabs((ts) => [...ts, t]);
+    setActiveId(t.id);
+  }, []);
+
+  /** Pick a file and show it in the active start tab, or in a new tab. */
+  const openFileCommand = useCallback(() => {
+    const active = tabsRef.current.find((t) => t.id === activeIdRef.current);
+    if (active && active.kind === "start") {
+      void openDocument(active.id);
+      return;
+    }
+    const t = makeTab();
+    setAnthologyOpen(false);
+    setTabs((ts) => [...ts, t]);
+    setActiveId(t.id);
+    void openDocument(t.id);
+  }, [openDocument]);
+
+  /** Run one of the shared reader commands. The native toolbar, macOS
+   *  menus and keyboard shortcuts all land here through the same ids. */
+  const runCommand = useCallback(
+    (rawId: string) => {
+      const id = rawId as CommandId;
+      const tab = tabsRef.current.find((t) => t.id === activeIdRef.current);
+      switch (id) {
+        case "navigate":
+          if (!nativeBar) addressInputRef.current?.focus();
+          break;
+        case "newTab":
+          newTab();
+          break;
+        case "closeTab":
+          closeTab(activeIdRef.current);
+          break;
+        case "openFile":
+          openFileCommand();
+          break;
+        case "reload":
+          if (tab) reloadTab(tab.id);
+          break;
+        case "reader":
+          if (!tab || tab.kind !== "html" || tab.format || tab.loading || tab.loadError || !tab.html) break;
+          patchTab(tab.id, { reader: !tab.reader });
+          break;
+        case "zoomIn":
+          if (tab && tab.kind !== "start") patchTab(tab.id, { zoom: clampZoom(tab.zoom * 1.1) });
+          break;
+        case "zoomOut":
+          if (tab && tab.kind !== "start") patchTab(tab.id, { zoom: clampZoom(tab.zoom / 1.1) });
+          break;
+        case "zoomReset":
+          if (tab && tab.kind !== "start") patchTab(tab.id, { zoom: 1 });
+          break;
+        case "anthology":
+          setAnthologyOpen((v) => !v);
+          break;
+        case "history":
+          setHistoryOpen((v) => !v);
+          break;
+        case "settings":
+          setSettingsOpen(true);
+          break;
+        case "openExternal":
+          if (tab && tab.url && !isGuideUrl(tab.url)) {
+            void Shell.openDocument(tab.url).catch((err) => console.error("open document:", err));
+          }
+          break;
+      }
+    },
+    [closeTab, newTab, openFileCommand, patchTab, reloadTab],
   );
 
   const openKeys = useMemo(
@@ -1626,14 +1717,6 @@ export default function App() {
     });
   }, [loadUrl]);
 
-  useEffect(() => {
-    if (!nativeBar) return;
-    return events.shellReload.on(() => {
-      const tab = tabsRef.current.find((t) => t.id === activeIdRef.current);
-      if (tab) reloadTab(tab.id);
-    });
-  }, [reloadTab]);
-
   // Only a plain HTML document has a page body for reader mode to lay out.
   // Markdown and EPUB already carry the reader's own typography.
   const readerReady =
@@ -1652,23 +1735,29 @@ export default function App() {
 
   useEffect(() => {
     if (!nativeBar) return;
-    return events.shellReader.on(() => {
-      const tab = tabsRef.current.find((t) => t.id === activeIdRef.current);
-      if (!tab || tab.kind !== "html" || tab.format || tab.loading || tab.loadError || !tab.html) return;
-      patchTab(tab.id, { reader: !tab.reader });
-    });
-  }, [patchTab]);
-
-  useEffect(() => {
-    if (!nativeBar) return;
     const offs = [
-      events.shellAnthology.on(() => setAnthologyOpen((v) => !v)),
-      events.shellHistory.on(() => setHistoryOpen((v) => !v)),
-      events.shellSettings.on(() => setSettingsOpen(true)),
+      events.shellCommand.on((id) => runCommand(id)),
       events.shellGuide.on(() => openGuide()),
     ];
     return () => offs.forEach((off) => off());
-  }, [openGuide]);
+  }, [openGuide, runCommand]);
+
+  // In the browser header the page owns the shortcuts; on macOS the native
+  // menu's accelerators carry them, and elsewhere the page handles them (the
+  // shell's window shortcuts also catch keys typed inside document iframes).
+  useEffect(() => {
+    if (nativeBar && isMacPlatform) return;
+    const onKey = (e: KeyboardEvent) => {
+      const id = matchCommandShortcut(e);
+      if (!id) return;
+      // In the native window Cmd+L goes to the shell's address field.
+      if (id === "navigate" && nativeBar) return;
+      e.preventDefault();
+      runCommand(id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [runCommand]);
 
   return (
     <div className={styles.app} data-sidebar={sidebarOpen ? "open" : "closed"}>
@@ -1684,8 +1773,10 @@ export default function App() {
           }}
         >
           <input
+            ref={addressInputRef}
             className={styles.addressInput}
             aria-label="文档地址"
+            aria-keyshortcuts={commandAriaKeyshortcuts("navigate")}
             value={address}
             placeholder="输入网址或本地文件路径，回车打开"
             spellCheck={false}
@@ -1694,25 +1785,34 @@ export default function App() {
         </form>
         <div className={styles.headerRight}>
           <button
+            type="button"
             className={styles.iconButton + (anthologyOpen ? " " + styles.iconButtonActive : "")}
-            onClick={() => setAnthologyOpen((v) => !v)}
-            title="文选"
-            aria-label="文选"
+            onClick={() => runCommand("anthology")}
+            title={commandTitle("anthology")}
+            aria-label={commandLabel("anthology")}
             aria-expanded={anthologyOpen}
           >
-            <BookMarked size={16} strokeWidth={1.8} />
+            <BookMarked size={16} strokeWidth={1.8} aria-hidden="true" />
           </button>
           <button
+            type="button"
             className={styles.iconButton + (historyOpen ? " " + styles.iconButtonActive : "")}
-            onClick={() => setHistoryOpen((v) => !v)}
-            title="阅读历史"
-            aria-label="阅读历史"
+            onClick={() => runCommand("history")}
+            title={commandTitle("history")}
+            aria-label={commandLabel("history")}
             aria-expanded={historyOpen}
           >
-            <History size={16} strokeWidth={1.8} />
+            <History size={16} strokeWidth={1.8} aria-hidden="true" />
           </button>
-          <button className={styles.iconButton} onClick={() => setSettingsOpen(true)} title="设置">
-            ⚙
+          <button
+            type="button"
+            className={styles.iconButton}
+            onClick={() => runCommand("settings")}
+            title={commandTitle("settings")}
+            aria-label={commandLabel("settings")}
+            aria-haspopup="dialog"
+          >
+            <span aria-hidden="true">⚙</span>
           </button>
         </div>
       </header>
@@ -1720,19 +1820,16 @@ export default function App() {
 
       <div className={styles.body}>
         {sidebarOpen && (
-          <aside className={styles.sidebar} aria-label="标签页">
+          <aside id="lp-sidebar" className={styles.sidebar} aria-label="标签页">
             <div className={styles.sidebarHead}>
               <span className={styles.sidebarTitle}>标签页</span>
               <button
+                type="button"
                 className={styles.iconButton}
-                onClick={() => {
-                  const t = makeTab();
-                  setAnthologyOpen(false);
-                  setTabs((ts) => [...ts, t]);
-                  setActiveId(t.id);
-                }}
-                title="新建标签页"
-                aria-label="新建标签页"
+                onClick={() => runCommand("newTab")}
+                title={commandTitle("newTab")}
+                aria-label={commandLabel("newTab")}
+                aria-keyshortcuts={commandAriaKeyshortcuts("newTab")}
               >
                 +
               </button>
@@ -1830,8 +1927,9 @@ export default function App() {
         title={sidebarOpen ? "隐藏标签页栏" : "显示标签页栏"}
         aria-label={sidebarOpen ? "隐藏标签页栏" : "显示标签页栏"}
         aria-expanded={sidebarOpen}
+        aria-controls="lp-sidebar"
       >
-        {sidebarOpen ? <PanelLeftClose size={15} strokeWidth={1.8} /> : <PanelLeftOpen size={16} strokeWidth={1.8} />}
+        {sidebarOpen ? <PanelLeftClose size={15} strokeWidth={1.8} aria-hidden="true" /> : <PanelLeftOpen size={16} strokeWidth={1.8} aria-hidden="true" />}
       </button>
 
       {dialogsWanted.settings && (

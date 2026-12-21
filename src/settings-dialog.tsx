@@ -183,22 +183,35 @@ function NumberStepper({
   const nudge = (delta: number) => onChange(Math.max(min, Math.min(max, Math.round(value) + delta)));
   return (
     <div className={styles.field}>
-      <span className={styles.fieldLabel}>{label}</span>
+      <span className={styles.fieldLabel} aria-hidden="true">{label}</span>
       <div className={styles.stepper}>
-        <button type="button" className={styles.stepperButton} onClick={() => nudge(-step)} disabled={value <= min} aria-label="减小">
+        <button
+          type="button"
+          className={styles.stepperButton}
+          onClick={() => nudge(-step)}
+          disabled={value <= min}
+          aria-label={`减小${label}`}
+        >
           <Minus size={14} strokeWidth={2} aria-hidden="true" />
         </button>
         <input
           className={styles.stepperInput}
           type="number"
           inputMode="numeric"
+          aria-label={label}
           min={min}
           max={max}
           step={step}
           value={value}
           onChange={(e) => onChange(e.target.value === "" ? 0 : Number(e.target.value))}
         />
-        <button type="button" className={styles.stepperButton} onClick={() => nudge(step)} disabled={value >= max} aria-label="增大">
+        <button
+          type="button"
+          className={styles.stepperButton}
+          onClick={() => nudge(step)}
+          disabled={value >= max}
+          aria-label={`增大${label}`}
+        >
           <Plus size={14} strokeWidth={2} aria-hidden="true" />
         </button>
       </div>
@@ -223,6 +236,7 @@ function SwitchRow({
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label={title}
       className={styles.switchRow}
       onClick={() => onChange(!checked)}
     >
@@ -612,6 +626,7 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
                           }
                           aria-pressed={normalizeMarkColor(draft.markColor) === color.value}
                           title={color.label}
+                          aria-label={color.label}
                           onClick={() => setDraft((d) => ({ ...d, markColor: color.value }))}
                         >
                           <span
@@ -624,6 +639,7 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
                       <label className={styles.markColorCustom} title="自定义颜色">
                         <input
                           type="color"
+                          aria-label="自定义标记颜色"
                           value={normalizeMarkColor(draft.markColor) || DEFAULT_MARK_COLOR}
                           onChange={(e) => setDraft((d) => ({ ...d, markColor: e.target.value }))}
                         />
@@ -791,7 +807,7 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
                               aria-pressed={tokenVisible}
                               onClick={() => setTokenVisible((v) => !v)}
                             >
-                              {tokenVisible ? <EyeOff size={14} strokeWidth={1.75} /> : <Eye size={14} strokeWidth={1.75} />}
+                              {tokenVisible ? <EyeOff size={14} strokeWidth={1.75} aria-hidden="true" /> : <Eye size={14} strokeWidth={1.75} aria-hidden="true" />}
                             </button>
                           </div>
                           <Input
@@ -919,11 +935,13 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
                     />
                   </div>
                   <div className={styles.widthRow}>
-                    <span className={styles.fieldLabel}>正文宽度</span>
+                    <span className={styles.fieldLabel} aria-hidden="true">正文宽度</span>
                     <span className={styles.widthValue}>{clampDocWidth(draft.docWidth)}px</span>
                     <input
                       className={styles.widthRange}
                       type="range"
+                      aria-label="正文宽度"
+                      aria-valuetext={`${clampDocWidth(draft.docWidth)}px`}
                       min={MIN_DOC_WIDTH}
                       max={MAX_DOC_WIDTH}
                       step={10}

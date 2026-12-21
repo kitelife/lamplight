@@ -779,8 +779,13 @@
 }
 
 .divider:hover,
-.divider:active {
+.divider:active,
+.divider:focus-visible {
   background: var(--border);
+}
+
+.divider:focus-visible {
+  outline-offset: -1px;
 }
 
 .resultsWrap {
