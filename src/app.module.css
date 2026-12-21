@@ -1298,6 +1298,54 @@
   font-size: 12px;
 }
 
+/* A failed or stopped generation offers one action back: try again. */
+.resultNotice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cardStopped {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.cardStop,
+.cardRetry,
+.turnStop {
+  border: 1px solid var(--border);
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 1px 7px;
+  border-radius: 5px;
+}
+
+.cardStop:hover,
+.cardRetry:hover,
+.turnStop:hover {
+  border-color: var(--text-muted);
+  color: var(--foreground);
+}
+
+.turnStop {
+  margin-left: auto;
+  float: right;
+}
+
+/* The context budget trimmed this request; say so, quietly. */
+.contextNote {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
 /* The follow-up box on the last card of an ask conversation. */
 .followupToggle {
   align-self: flex-start;
@@ -2991,6 +3039,46 @@
   display: flex;
   justify-content: flex-end;
   gap: 6px;
+}
+
+/* A script-rendered page fell back to its fetched shell: say why, and
+   offer a retry and an escape to the browser. */
+.renderBanner {
+  position: sticky;
+  top: 8px;
+  z-index: 20;
+  margin: 8px auto;
+  width: fit-content;
+  max-width: 90%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--warning);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.renderBannerActions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.renderBannerAction {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.renderBannerAction:hover {
+  border-color: var(--accent);
 }
 
 /* The page could not render: the reader needs a way back instead of a

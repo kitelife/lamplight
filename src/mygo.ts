@@ -107,6 +107,12 @@ export interface FetchedDoc {
    * unchanged. "" for HTML.
    */
   sourceHash: string;
+  /**
+   * RenderError explains why a JavaScript-rendered page fell back to the
+   * fetched shell, so the reader can retry the render or open the page
+   * elsewhere instead of seeing an unexplained blank page.
+   */
+  renderError?: string;
 }
 
 /** LogoscodeConfig configures the logoscode CLI engine. */
@@ -230,9 +236,10 @@ export const Docs = {
   /**
    * ReadHTML opens a local HTML file for reading. Its directory is served
    * over loopback, so relative stylesheets, scripts, images and fonts load as
-   * they do beside the file; remote URLs in it load as usual. A page whose
-   * content its scripts build is rendered in a hidden window first, like a
-   * remote page (see Renderer).
+   * they do beside the file; remote URLs in it load as usual. Only the assets
+   * the page statically references are made reachable. A page whose content
+   * its scripts build is rendered in a hidden window first, like a remote page
+   * (see Renderer).
    */
   readHTML(path: string): Promise<FetchedDoc> {
     return call("Docs.ReadHTML", path);

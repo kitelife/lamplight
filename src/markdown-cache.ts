@@ -10,8 +10,11 @@ import { renderMarkdownDoc } from "@/markdown-doc";
 import { Docs } from "@/mygo";
 
 /** Bump when the rendering pipeline changes: pages cached by an older
- *  version are drawn again. */
-const RENDER_VERSION = "14";
+ *  version are drawn again. After bumping, run
+ *  `node scripts/render-version.mjs --write` so the pipeline hash recorded
+ *  beside the script matches; `bun run typecheck` / `bun run build:web`
+ *  remind you when the pipeline changed without a bump. */
+const RENDER_VERSION = "15";
 
 const inApp = isMyGo();
 

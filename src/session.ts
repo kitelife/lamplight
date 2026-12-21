@@ -98,12 +98,14 @@ function persistedResult(r: ResultItem): ResultItem {
     content: r.content,
     status: r.status === "streaming" ? "done" : r.status,
     error: r.error,
+    contextNote: r.contextNote,
     scope: r.scope,
     turns: r.turns?.map((turn) => ({
       prompt: turn.prompt,
       content: turn.content,
       status: turn.status === "streaming" ? "done" : turn.status,
       error: turn.error,
+      contextNote: turn.contextNote,
     })),
   };
 }

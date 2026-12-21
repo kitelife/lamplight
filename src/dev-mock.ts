@@ -234,8 +234,14 @@ export async function mockListFonts(): Promise<string[]> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Streams a canned answer word by word, like the real API would. */
-export async function mockStream(kind: "translate" | "ask", onDelta: (s: string) => void): Promise<void> {
+/** Streams a canned answer word by word, like the real API would. shouldStop
+ *  lets a caller abort the mock generation the way closing a channel stops
+ *  the Go service. */
+export async function mockStream(
+  kind: "translate" | "ask",
+  onDelta: (s: string) => void,
+  shouldStop?: () => boolean,
+): Promise<void> {
   const words =
     kind === "translate"
       ? "注意 力 机制 允许 模型 在 生成 输出 的 每个 元素 时 ， 关注 输入 中 相关 的 部分 。"
@@ -253,6 +259,7 @@ export async function mockStream(kind: "translate" | "ask", onDelta: (s: string)
         ].join(" ");
   for (const w of words.split(" ")) {
     await sleep(60);
+    if (shouldStop?.()) return;
     onDelta(w);
   }
 }

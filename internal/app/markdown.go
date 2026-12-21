@@ -62,7 +62,7 @@ func (d *Docs) ReadMarkdown(ctx context.Context, path string) (FetchedDoc, error
 		return FetchedDoc{}, fmt.Errorf("读取 Markdown 失败: %w", err)
 	}
 	dir, name := filepath.Split(path)
-	pageURL, err := d.local.register(dir, name)
+	pageURL, err := d.local.registerScoped(dir, name, collectMarkdownAssets(dir, name, body))
 	if err != nil {
 		return FetchedDoc{}, err
 	}

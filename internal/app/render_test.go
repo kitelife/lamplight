@@ -1,6 +1,10 @@
 package app
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+)
 
 func TestVisibleTextLen(t *testing.T) {
 	cases := []struct {
@@ -45,5 +49,52 @@ func TestNeedsRender(t *testing.T) {
 
 	if needsRender([]byte("%PDF-1.7"), "application/pdf") {
 		t.Fatal("only HTML is rendered")
+	}
+}
+
+func TestNeedsRenderAppShells(t *testing.T) {
+	shellWithNav := `<html><head><title>App</title></head><body>
+		<nav>Home Products Pricing Docs Blog About Contact Sign in Get started</nav>
+		<div id="root"></div><script src="/bundle.js"></script></body></html>`
+	if !needsRender([]byte(shellWithNav), "text/html") {
+		t.Fatal("an SPA shell with navigation text needs rendering")
+	}
+
+	staticWithScript := `<html><head><title>Article</title></head><body><p>` +
+		"An article with enough visible text in its markup does not need a browser to draw it, " +
+		"even when a small script for analytics sits at the end of the page." +
+		`</p><script src="/analytics.js"></script></body></html>`
+	if needsRender([]byte(staticWithScript), "text/html") {
+		t.Fatal("a static article with an analytics script does not need rendering")
+	}
+
+	nextData := `<html><head><title>Next</title></head><body>
+		<div id="__next"><p>Loading the application, please wait a moment.</p></div>
+		<script id="__NEXT_DATA__" type="application/json">{}</script>
+		<script src="/_next/main.js"></script></body></html>`
+	if !needsRender([]byte(nextData), "text/html") {
+		t.Fatal("a Next.js shell needs rendering")
+	}
+
+	bigRoot := `<html><head><title>Long</title></head><body><div id="root"><p>` +
+		strings.Repeat("This page already carries a full document of readable text inside a root container, "+
+			"well beyond the short shell text a script-mounted app leaves before hydration completes. ", 8) +
+		`</p></div><script src="/bundle.js"></script></body></html>`
+	if needsRender([]byte(bigRoot), "text/html") {
+		t.Fatal("a long document inside a root container does not need rendering")
+	}
+
+	angular := `<html><body><app-root></app-root><script src="/main.js"></script></body></html>`
+	if !needsRender([]byte(angular), "text/html") {
+		t.Fatal("an empty custom app root needs rendering")
+	}
+}
+
+func TestRenderFailureMessage(t *testing.T) {
+	if got := renderFailureMessage(context.DeadlineExceeded); !strings.Contains(got, "超时") || !strings.Contains(got, "原始内容") {
+		t.Fatalf("timeout message = %q", got)
+	}
+	if got := renderFailureMessage(errRenderNoContent); !strings.Contains(got, "正文") || !strings.Contains(got, "原始内容") {
+		t.Fatalf("no-content message = %q", got)
 	}
 }

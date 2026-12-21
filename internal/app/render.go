@@ -32,7 +32,34 @@ const (
 	// renderTimeout bounds one render, window creation and loading
 	// included.
 	renderTimeout = 20 * time.Second
+	// renderShellText is the visible-text ceiling under which an app shell
+	// is still worth rendering: SPA pages often ship navigation or a
+	// "loading" splash before their scripts fill the real body, while a
+	// page with this much readable text is already a document.
+	renderShellText = 800
 )
+
+// The errors a finished render can answer with, so callers can tell the
+// reader what went wrong instead of silently keeping the fetched shell.
+var (
+	errRenderNotReady   = errors.New("render: the app is not ready")
+	errRenderNotReached = errors.New("render: the page did not reach its content")
+	errRenderNoContent  = errors.New("render: the page has no visible content")
+)
+
+// renderFailureMessage turns a render error into a non-technical sentence
+// shown above the raw page, so the reader knows it can retry or open the
+// page elsewhere.
+func renderFailureMessage(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "页面可能由 JavaScript 构建，自动渲染超时；当前显示的是抓取到的原始内容。"
+	case errors.Is(err, errRenderNoContent):
+		return "页面可能由 JavaScript 构建，自动渲染后仍未出现正文；当前显示的是抓取到的原始内容。"
+	default:
+		return "页面可能由 JavaScript 构建，自动渲染未完成；当前显示的是抓取到的原始内容。"
+	}
+}
 
 // Renderer renders pages in offscreen windows. One render at a time: each
 // is a web view, and the reader opens one page at a time.
@@ -54,7 +81,7 @@ func (r *Renderer) RenderAccepting(ctx context.Context, rawURL string, accept fu
 
 func (r *Renderer) render(ctx context.Context, rawURL string, accept func(html string) bool) (FetchedDoc, error) {
 	if !mygo.App.IsReady() {
-		return FetchedDoc{}, errors.New("render: the app is not ready")
+		return FetchedDoc{}, errRenderNotReady
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -155,9 +182,9 @@ wait:
 		}
 		if time.Now().After(deadline) {
 			if accept != nil {
-				return FetchedDoc{}, errors.New("render: the page did not reach its content")
+				return FetchedDoc{}, errRenderNotReached
 			}
-			return FetchedDoc{}, errors.New("render: the page has no visible content")
+			return FetchedDoc{}, errRenderNoContent
 		}
 		select {
 		case <-ctx.Done():
@@ -245,57 +272,169 @@ func needsRender(body []byte, contentType string) bool {
 	if !strings.Contains(strings.ToLower(contentType), "text/html") {
 		return false
 	}
-	text, script := documentStats(body)
+	stats := profileDocument(body, renderShellText)
 	// Nothing can build content without a script.
-	return script && text < renderText
+	if !stats.script {
+		return false
+	}
+	if stats.text < renderText {
+		return true
+	}
+	// An app shell can ship nav or a loading splash and still have its body
+	// built by scripts; render when a known mount point or framework marker
+	// is present and the visible text is only shell-sized.
+	return stats.shell && stats.text < renderShellText
 }
 
 // visibleTextLen counts the characters of text a document shows, ignoring
 // the contents of scripts, styles, templates and other non-text elements.
 func visibleTextLen(body []byte) int {
-	n, _ := documentStats(body)
-	return n
+	return profileDocument(body, renderText).text
 }
 
-// documentStats counts a document's visible body text, up to renderText,
-// and reports whether it has a script. Head text, as the <title>, is not
-// content; neither are scripts, styles, templates and the like.
-func documentStats(body []byte) (text int, script bool) {
+// documentProfile is what needsRender reads from a fetched document: its
+// visible body text, whether it has scripts, and whether it looks like a
+// script-mounted app shell.
+type documentProfile struct {
+	text   int
+	script bool
+	shell  bool
+}
+
+// shellIDs are element ids that commonly mount a client-rendered app.
+var shellIDs = map[string]bool{
+	"root":              true,
+	"app":               true,
+	"__next":            true,
+	"__nuxt":            true,
+	"react-root":        true,
+	"main-app":          true,
+	"mount":             true,
+	"application":       true,
+	"svelte":            true,
+	"app-root":          true,
+	"ember-application": true,
+	"__next_data__":     true,
+}
+
+// shellScriptMarkers identify client-rendered app payloads or bootstrap
+// calls inside a script. Only the script's opening chunk is inspected, so a
+// huge serialized state cannot slow the scan down.
+var shellScriptMarkers = [][]byte{
+	[]byte("__NEXT_DATA__"),
+	[]byte("__NUXT__"),
+	[]byte("__INITIAL_STATE__"),
+	[]byte("__APOLLO_STATE__"),
+	[]byte("hydrateRoot"),
+	[]byte("ReactDOM.createRoot"),
+	[]byte("createApp("),
+}
+
+// profileDocument counts visible body text up to textCap and reports script
+// and app-shell signals. Head text, as the <title>, is not content; neither
+// are scripts, styles, templates and the like.
+func profileDocument(body []byte, textCap int) documentProfile {
 	z := html.NewTokenizer(bytes.NewReader(body))
-	skip, head := 0, 0
+	var p documentProfile
+	skip, head, inScript := 0, 0, 0
 	n := 0
 	for {
 		switch z.Next() {
 		case html.ErrorToken:
-			return n, script
+			p.text = n
+			return p
 		case html.StartTagToken:
-			name, _ := z.TagName()
-			switch string(name) {
+			name, hasAttr := z.TagName()
+			tag := strings.ToLower(string(name))
+			switch tag {
 			case "script":
-				script = true
+				p.script = true
+				inScript++
 			case "head":
 				head++
+			case "app-root":
+				p.shell = true
 			}
 			if skipsText(name) {
 				skip++
 			}
+			for hasAttr {
+				var key, value []byte
+				var more bool
+				key, value, more = z.TagAttr()
+				if !p.shell && isShellAttr(tag, strings.ToLower(string(key)), string(value)) {
+					p.shell = true
+				}
+				hasAttr = more
+			}
+		case html.SelfClosingTagToken:
+			name, hasAttr := z.TagName()
+			if strings.EqualFold(string(name), "app-root") {
+				p.shell = true
+			}
+			for hasAttr {
+				var key, value []byte
+				var more bool
+				key, value, more = z.TagAttr()
+				if !p.shell && isShellAttr(strings.ToLower(string(name)), strings.ToLower(string(key)), string(value)) {
+					p.shell = true
+				}
+				hasAttr = more
+			}
 		case html.EndTagToken:
 			name, _ := z.TagName()
 			switch {
-			case string(name) == "head" && head > 0:
+			case strings.EqualFold(string(name), "head") && head > 0:
 				head--
+			case strings.EqualFold(string(name), "script") && inScript > 0:
+				inScript--
+				if skip > 0 {
+					skip--
+				}
 			case skipsText(name) && skip > 0:
 				skip--
 			}
 		case html.TextToken:
+			text := z.Text()
+			if inScript > 0 && !p.shell {
+				p.shell = scriptShellMarker(text)
+			}
 			if skip == 0 && head == 0 {
-				n += len(bytes.TrimSpace(z.Text()))
-				if n >= renderText {
-					return n, script
+				n += len(bytes.TrimSpace(text))
+				if n >= textCap {
+					p.text = n
+					return p
 				}
 			}
 		}
 	}
+}
+
+// isShellAttr reports whether an element attribute marks an app mount point
+// or framework root.
+func isShellAttr(tag, name, value string) bool {
+	switch name {
+	case "id":
+		v := strings.TrimSpace(strings.ToLower(value))
+		return shellIDs[v]
+	case "ng-version", "data-reactroot", "data-v-app":
+		return true
+	}
+	return false
+}
+
+// scriptShellMarker reports whether an inline script carries a known
+// client-app bootstrap marker near its start.
+func scriptShellMarker(text []byte) bool {
+	if len(text) > 8192 {
+		text = text[:8192]
+	}
+	for _, marker := range shellScriptMarkers {
+		if bytes.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func skipsText(name []byte) bool {

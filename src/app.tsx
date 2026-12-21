@@ -1,7 +1,7 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, BookMarked, History, PanelLeftClose, PanelLeftOpen, Search, Tag } from "lucide-react";
-import { Channel, isMyGo, onFileDrop } from "mygo-runtime";
-import { Docs, LLM, Settings, Shell, events, type Config, type Message } from "@/mygo";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { BookMarked, History, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { isMyGo, onFileDrop } from "mygo-runtime";
+import { Docs, Settings, Shell, events, type Config } from "@/mygo";
 import {
   mockConfig,
   mockFetch,
@@ -10,13 +10,11 @@ import {
   mockReadEPUB,
   mockReadMarkdown,
   mockReadPDF,
-  mockStream,
 } from "@/dev-mock";
+import { cardStreamPlan, followupPlan, retryTurnPlan, type LlmStream } from "@/llm-client";
 import { diag } from "@/diag";
-import { Button } from "@/registry/components/button/button";
 import { sanitizeHtml } from "@/sanitize";
 import { renderMarkdownDocCached } from "@/markdown-cache";
-import { isMarkdownPath } from "@/markdown-doc";
 import { GUIDE_TITLE, GUIDE_URL, isGuideUrl } from "@/guide";
 import {
   recentKey,
@@ -24,12 +22,23 @@ import {
   favoriteMetaOf,
   savedTabOf,
   normalizeTags,
-  RECENT_HOME_LIMIT,
   type DocMeta,
   type FavoriteDoc,
   type RecentDoc,
   type SavedTab,
 } from "@/session";
+import {
+  baseName,
+  localDocumentKind,
+  localFilePath,
+  markdownName,
+  safeHost,
+} from "@/doc-utils";
+import { SideTabItem } from "@/side-tab-item";
+import { HistoryPanel } from "@/history-panel";
+import { AnthologyPage } from "@/anthology-page";
+import { TabContent } from "@/tab-content";
+import { openLocationExternally } from "@/external";
 import {
   loadStartup,
   openDocument as openStoredDocument,
@@ -44,24 +53,16 @@ import {
 import { wrapRange } from "@/selection";
 import { paragraphAround } from "@/paragraph";
 import { selectionMarkup } from "@/doc-markup";
-import { HtmlView } from "@/html-view";
-import { ResultsPanel } from "@/results-panel";
 import { DEFAULT_RESULT_FONT_SIZE } from "@/result-font";
 import { DEFAULT_DOC_WIDTH, clampDocWidth } from "@/doc-width";
 import { DEFAULT_DOC_FONT_SIZE, clampDocFontSize } from "@/doc-font";
-import { applyTheme, normalizeTheme, type Appearance, type ThemeId } from "@/theme";
+import { applyTheme, normalizeTheme, type Appearance } from "@/theme";
 import { applyMarkStyle } from "@/mark-style";
-import { clampZoom } from "@/zoom";
 import type { DocImage, ResultItem, ResultTurn, Tab } from "@/types";
 import styles from "./app.module.css";
 // The usage guide is the same file the repository documents in, bundled as
 // text so it stays in step with the app.
 import usageGuide from "../USAGE.md?raw";
-
-/** The PDF pane loads lazily: pdfjs-dist (a large, engine-hungry library)
- *  stays out of the startup path — and off old WebKits that never open a
- *  PDF at all. */
-const PdfView = lazy(() => import("./pdf-view").then((m) => ({ default: m.PdfView })));
 
 /** Settings and the tag editor are opened now and then, not at startup;
  *  their chunks load on first use. */
@@ -79,6 +80,11 @@ const inApp = isMyGo();
 /** The native shell draws the title bar; the page then leaves its own out. */
 const nativeBar = inApp && new URLSearchParams(location.search).get("nativebar") === "1";
 
+/** How long a document tab may sit in the background before its parsed
+ *  document (and the iframe DOM showing it) is released. Short switches keep
+ *  the tab live; many open documents do not all stay in memory. */
+const INACTIVE_TAB_RELEASE_MS = 60_000;
+
 /** What every document loader answers: its address, HTML (or Markdown
  *  source), title and, for local files, the path it stands for. */
 type FetchedDocResult = {
@@ -88,6 +94,7 @@ type FetchedDocResult = {
   format?: string;
   localPath?: string;
   sourceHash?: string;
+  renderError?: string;
 };
 
 const docsFetch = (url: string): Promise<FetchedDocResult> =>
@@ -105,15 +112,6 @@ const docsReadPDF = (path: string): Promise<string> =>
 const docsReadEPUB = (path: string): Promise<FetchedDocResult> =>
   inApp ? Docs.readEPUB(path) : mockReadEPUB(path);
 
-/** Links leave the reader and open in the system's default application. */
-const openExternal = (url: string): void => {
-  if (!inApp) {
-    window.open(url, "_blank", "noopener,noreferrer");
-    return;
-  }
-  void Shell.openExternal(url).catch((err) => console.error("open external link:", err));
-};
-
 const docsReadHTML = (path: string): Promise<FetchedDocResult> =>
   inApp ? Docs.readHTML(path) : mockReadHTML(path);
 
@@ -125,69 +123,13 @@ const settingsGet = (): Promise<Config> => (inApp ? Settings.get() : Promise.res
 const settingsSave = (cfg: Config): Promise<void> =>
   inApp ? Settings.save(cfg) : Promise.resolve();
 
-/** Streams a translation: the Go service through a channel in the app,
- *  the mock word by word in a browser. */
-function llmTranslate(text: string, context: string, onDelta: (s: string) => void): Promise<void> {
-  if (!inApp) return mockStream("translate", onDelta);
-  const ch = new Channel<string>(onDelta);
-  return LLM.translate(text, context, ch);
-}
-
-/** Streams an ask answer for a whole conversation: the Go service through a
- *  channel in the app, the mock word by word in a browser. */
-function llmAsk(history: Message[], onDelta: (s: string) => void): Promise<void> {
-  if (!inApp) return mockStream("ask", onDelta);
-  const ch = new Channel<string>(onDelta);
-  return LLM.ask(history, ch);
-}
-
-/** Streams a translation of a whole document's main body. */
-function llmTranslateDocument(text: string, onDelta: (s: string) => void): Promise<void> {
-  if (!inApp) return mockStream("translate", onDelta);
-  const ch = new Channel<string>(onDelta);
-  return LLM.translateDocument(text, ch);
-}
-
-/** Streams an answer about a whole document's main body. */
-function llmAskDocument(question: string, text: string, onDelta: (s: string) => void): Promise<void> {
-  if (!inApp) return mockStream("ask", onDelta);
-  const ch = new Channel<string>(onDelta);
-  return LLM.askDocument(question, text, ch);
-}
-
-/** The first user turn of an ask conversation: the selected text (or the
- *  document body) and the question about it. The paragraph around a
- *  selection rides along as context only; it is not part of the answer. */
-const askUserTurn = (text: string, prompt: string, scope?: ResultItem["scope"], context?: string) => {
-  const body =
-    (scope === "document" ? "Document text" : "Selected text") + ":\n\n" + text;
-  const around = context
-    ? "\n\nSurrounding paragraph (context only; do not translate or quote it unless asked):\n\n" + context
-    : "";
-  return body + around + "\n\nQuestion or instruction:\n\n" + prompt;
-};
-
-/** Rebuilds a card's conversation for the next follow-up. A translation
- *  seeds it with the instruction that produced it, so the model sees the
- *  source text, its surrounding paragraph, the translation and every
- *  earlier exchange. */
-function historyFromCard(card: ResultItem): Message[] {
-  const msgs: Message[] = [];
-  const first = card.kind === "translate" ? card.prompt || "Translate this text into Chinese." : (card.prompt ?? "");
-  // A translation is continued in the format it was asked in, markup and
-  // all, so the model keeps the structure it was told to preserve.
-  const source = card.kind === "translate" ? (card.sourceMarkup ?? card.sourceText) : card.sourceText;
-  msgs.push({ role: "user", content: askUserTurn(source, first, card.scope, card.contextText) });
-  if (card.content) msgs.push({ role: "assistant", content: card.content });
-  for (const turn of card.turns ?? []) {
-    msgs.push({ role: "user", content: turn.prompt });
-    if (turn.content) msgs.push({ role: "assistant", content: turn.content });
-  }
-  return msgs;
-}
-
 let tabSeq = 1;
 let resultSeq = 1;
+
+/** The map key of one running model request: a card or one of its turns. */
+function streamKey(tabId: number, id: number, turnIndex?: number): string {
+  return `${tabId}:${id}:${turnIndex ?? -1}`;
+}
 
 function makeTab(): Tab {
   return {
@@ -197,6 +139,7 @@ function makeTab(): Tab {
     url: "",
     loading: false,
     loadError: "",
+    renderError: "",
     html: "",
     htmlBase: "",
     results: [],
@@ -295,6 +238,22 @@ export default function App() {
   const savedLayout = useRef("");
   /** The last dropped batch, so two reports of one drop open one tab. */
   const lastDropRef = useRef({ key: "", at: 0 });
+  /** Model requests still running, so a card can be stopped, retried,
+   *  removed or its tab closed without leaving the provider generating. */
+  const activeStreams = useRef(new Map<string, { stream: LlmStream; cancelled: boolean }>());
+  /** Pending timers that release a background tab's document. */
+  const releaseTimers = useRef(new Map<number, number>());
+
+  useEffect(() => {
+    const streams = activeStreams.current;
+    return () => {
+      for (const ctrl of streams.values()) {
+        ctrl.cancelled = true;
+        ctrl.stream.cancel();
+      }
+      streams.clear();
+    };
+  }, []);
 
   useEffect(() => {
     settingsGet().then(setConfig).catch((err) => console.error("settings:", err));
@@ -362,7 +321,7 @@ export default function App() {
   const loadLocalHtml = useCallback(
     async (tabId: number, path: string, keepLock = false) => {
       if (!keepLock) unlockTitle(tabId);
-      patchTab(tabId, { kind: "html", format: undefined, reader: false, loading: true, loadError: "" });
+      patchTab(tabId, { kind: "html", format: undefined, reader: false, loading: true, loadError: "", renderError: "" });
       patchTitle(tabId, baseName(path));
       try {
         const doc = await docsReadHTML(path);
@@ -373,6 +332,8 @@ export default function App() {
           htmlBase: doc.url,
           url: path,
           loading: false,
+          loadError: "",
+          renderError: doc.renderError ?? "",
           pdf: undefined,
         });
         patchTitle(tabId, doc.title || baseName(path));
@@ -396,6 +357,7 @@ export default function App() {
           url: address,
           loading: false,
           loadError: "",
+          renderError: "",
           pdf: undefined,
         });
         patchTitle(tabId, markdownName(address) || fallbackTitle);
@@ -418,6 +380,7 @@ export default function App() {
         reader: false,
         loading: true,
         loadError: "",
+        renderError: "",
       });
       patchTitle(tabId, baseName(path));
       try {
@@ -486,6 +449,7 @@ export default function App() {
         reader: false,
         loading: true,
         loadError: "",
+        renderError: "",
         html: "",
         htmlBase: "",
         pdf: undefined,
@@ -580,6 +544,7 @@ export default function App() {
         url,
         loading: true,
         loadError: "",
+        renderError: "",
         html: "",
         pdf: undefined,
       });
@@ -597,6 +562,8 @@ export default function App() {
             htmlBase: doc.url,
             url: address,
             loading: false,
+            loadError: "",
+            renderError: doc.renderError ?? "",
           });
           patchTitle(tabId, doc.title || safeHost(address));
         })
@@ -629,6 +596,29 @@ export default function App() {
       loadUrl(tabId, tab.url, true, true);
     },
     [loadGuide, loadLocalPath, loadPdf, loadUrl],
+  );
+
+  /** Reopen a background tab whose document was released, from the cache or
+   *  the file itself, keeping the reader's own title. */
+  const restoreDormantTab = useCallback(
+    (tab: Tab) => {
+      patchTab(tab.id, { dormant: false });
+      if (tab.url === GUIDE_URL) {
+        loadGuide(tab.id, true);
+        return;
+      }
+      if (tab.kind === "pdf") {
+        void loadPdf(tab.id, tab.url, true);
+        return;
+      }
+      const local = localFilePath(tab.url);
+      if (local) {
+        loadLocalPath(tab.id, local, true);
+        return;
+      }
+      loadUrl(tab.id, tab.url, true);
+    },
+    [loadGuide, loadLocalPath, loadPdf, loadUrl, patchTab],
   );
 
   /** Ask for a document; its kind is detected from the picked file. */
@@ -706,6 +696,7 @@ export default function App() {
         zoom: doc.zoom,
         loading: true,
         loadError: "",
+        renderError: "",
         html: "",
         htmlBase: "",
         pdf: undefined,
@@ -1088,14 +1079,81 @@ export default function App() {
     return () => window.removeEventListener("pagehide", flush);
   }, [persistOpenTabs]);
 
+  /** Change one card or one of its turns. `replace` rewrites the body (a
+   *  retry starts from empty), while `append` adds a streamed delta. */
+  const patchResult = useCallback(
+    (
+      tabId: number,
+      id: number,
+      turnIndex: number | undefined,
+      change: {
+        append?: string;
+        replace?: string;
+        status?: ResultTurn["status"];
+        error?: string;
+        contextNote?: string;
+      },
+    ) => {
+      const merge = (status: ResultTurn["status"], error: string | undefined) =>
+        change.status ? (change.status === "error" ? change.error : undefined) : error;
+      const note = change.contextNote !== undefined ? change.contextNote || undefined : undefined;
+      setTabs((ts) =>
+        ts.map((t) => {
+          if (t.id !== tabId) return t;
+          return {
+            ...t,
+            results: t.results.map((r) => {
+              if (r.id !== id) return r;
+              if (turnIndex == null) {
+                return {
+                  ...r,
+                  content:
+                    change.replace !== undefined
+                      ? change.replace
+                      : change.append
+                        ? r.content + change.append
+                        : r.content,
+                  status: change.status ?? r.status,
+                  error: merge(r.status, r.error),
+                  contextNote: change.contextNote !== undefined ? note : r.contextNote,
+                };
+              }
+              return {
+                ...r,
+                turns: (r.turns ?? []).map((turn, i) =>
+                  i === turnIndex
+                    ? {
+                        ...turn,
+                        content:
+                          change.replace !== undefined
+                            ? change.replace
+                            : change.append
+                              ? turn.content + change.append
+                              : turn.content,
+                        status: change.status ?? turn.status,
+                        error: merge(turn.status, turn.error),
+                        contextNote: change.contextNote !== undefined ? note : turn.contextNote,
+                      }
+                    : turn,
+                ),
+              };
+            }),
+          };
+        }),
+      );
+    },
+    [],
+  );
+
   /** Stream one result into its card (or one of its turns), from its
-   *  starter promise. */
+   *  starter promise. The returned handle is tracked so stopping, retrying
+   *  or closing the tab cancels the provider request. */
   const streamResult = useCallback(
     (
       tabId: number,
       id: number,
       kind: "translate" | "ask",
-      start: (onDelta: (s: string) => void) => Promise<void>,
+      start: (onDelta: (s: string) => void) => LlmStream,
       turnIndex?: number,
     ) => {
       // An incomplete provider is the most likely failure: say so up front.
@@ -1106,38 +1164,25 @@ export default function App() {
         setSettingsOpen(true);
       }
       const engineName = viaLogoscode ? "logoscode" : active ? active.name || active.baseUrl : "(none)";
-
-      // A card streams its own content; a follow-up streams into its turn.
-      const update = (r: ResultItem, change: { append?: string; status?: ResultTurn["status"]; error?: string }): ResultItem => {
-        const nextError = change.status === "error" ? change.error : undefined;
-        if (turnIndex == null) {
-          return {
-            ...r,
-            content: change.append ? r.content + change.append : r.content,
-            status: change.status ?? r.status,
-            error: change.status ? nextError : r.error,
-          };
-        }
-        return {
-          ...r,
-          turns: (r.turns ?? []).map((turn, i) =>
-            i === turnIndex
-              ? {
-                  ...turn,
-                  content: change.append ? turn.content + change.append : turn.content,
-                  status: change.status ?? turn.status,
-                  error: change.status ? nextError : turn.error,
-                }
-              : turn,
-          ),
-        };
+      const key = streamKey(tabId, id, turnIndex);
+      // A retry of the same slot replaces any earlier request still running.
+      const stale = activeStreams.current.get(key);
+      if (stale) {
+        stale.cancelled = true;
+        activeStreams.current.delete(key);
+        stale.stream.cancel();
+      }
+      const patch = (change: {
+        append?: string;
+        replace?: string;
+        status?: ResultTurn["status"];
+        error?: string;
+        contextNote?: string;
+      }) => patchResult(tabId, id, turnIndex, change);
+      const control: { stream: LlmStream; cancelled: boolean } = {
+        stream: { promise: Promise.resolve(), cancel: () => {} },
+        cancelled: false,
       };
-      const patch = (change: { append?: string; status?: ResultTurn["status"]; error?: string }) =>
-        setTabs((ts) =>
-          ts.map((t) =>
-            t.id === tabId ? { ...t, results: t.results.map((r) => (r.id === id ? update(r, change) : r)) } : t,
-          ),
-        );
 
       // The Go service already batches deltas, but a burst can still arrive
       // between frames. Accumulate here and paint at most once per frame, so
@@ -1155,42 +1200,127 @@ export default function App() {
         patch({ append: text });
       };
       const onDelta = (delta: string) => {
+        if (control.cancelled) return;
         pending += delta;
         if (frame) return;
         frame = requestAnimationFrame(() => {
           frame = 0;
-          if (!pending) return;
+          if (!pending || control.cancelled) return;
           const text = pending;
           pending = "";
           patch({ append: text });
         });
       };
 
-      let done: Promise<void>;
+      let handle: LlmStream;
       try {
         diag("llm", { kind, id, return_turn: turnIndex ?? null, provider: engineName });
         console.info("[lamplight] llm start:", kind, { id, turn: turnIndex ?? null, provider: engineName });
-        done = start(onDelta);
+        handle = start(onDelta);
       } catch (err) {
         diag("llm-start-failed", { msg: String(err) });
         console.error("[lamplight] llm start failed:", err);
-        done = Promise.reject(err instanceof Error ? err : new Error(String(err)));
+        patch({ status: "error", error: err instanceof Error ? err.message : String(err) });
+        return;
       }
-      done.then(
+      control.stream = handle;
+      activeStreams.current.set(key, control);
+      const finish = (settle: () => void) => {
+        if (activeStreams.current.get(key) === control) activeStreams.current.delete(key);
+        if (control.cancelled) return;
+        flush();
+        settle();
+      };
+      handle.promise.then(
         () => {
-          flush();
-          diag("done", { kind, id, return_turn: turnIndex ?? null });
-          patch({ status: "done" });
+          finish(() => {
+            diag("done", { kind, id, return_turn: turnIndex ?? null });
+            patch({ status: "done" });
+          });
         },
         (err: unknown) => {
-          flush();
-          diag("llm-failed", { kind, id, return_turn: turnIndex ?? null, msg: err instanceof Error ? err.message : String(err) });
-          console.error("[lamplight] llm failed:", err);
-          patch({ status: "error", error: err instanceof Error ? err.message : String(err) });
+          finish(() => {
+            diag("llm-failed", { kind, id, return_turn: turnIndex ?? null, msg: err instanceof Error ? err.message : String(err) });
+            console.error("[lamplight] llm failed:", err);
+            patch({ status: "error", error: err instanceof Error ? err.message : String(err) });
+          });
         },
       );
     },
-    [config],
+    [config, patchResult],
+  );
+
+  /** Stop one running request, keeping whatever text already arrived. */
+  const stopResult = useCallback(
+    (tabId: number, id: number, turnIndex?: number) => {
+      const key = streamKey(tabId, id, turnIndex);
+      const ctrl = activeStreams.current.get(key);
+      if (!ctrl) return;
+      ctrl.cancelled = true;
+      activeStreams.current.delete(key);
+      ctrl.stream.cancel();
+      patchResult(tabId, id, turnIndex, { status: "stopped" });
+    },
+    [patchResult],
+  );
+
+  /** Cancel every request matching a predicate, used when a card or its tab
+   *  goes away. The result is gone (or being replaced), so no status patch. */
+  const cancelStreams = useCallback((match: (tabId: number, id: number) => boolean) => {
+    for (const [key, ctrl] of [...activeStreams.current]) {
+      const [tabId, id] = key.split(":").map(Number);
+      if (!match(tabId!, id!)) continue;
+      ctrl.cancelled = true;
+      activeStreams.current.delete(key);
+      ctrl.stream.cancel();
+    }
+  }, []);
+
+  /** Retry a failed or stopped card from its original input. */
+  const retryResult = useCallback(
+    (tabId: number, id: number) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      const card = tab?.results.find((r) => r.id === id);
+      if (!tab || !card || card.kind === "note") return;
+      if (card.status !== "error" && card.status !== "stopped") return;
+      const plan = cardStreamPlan(card);
+      patchResult(tabId, id, undefined, {
+        status: "streaming",
+        replace: "",
+        contextNote: plan.note ?? "",
+      });
+      streamResult(tabId, id, plan.kind, plan.start);
+    },
+    [patchResult, streamResult],
+  );
+
+  /** Retry one failed or stopped follow-up turn, keeping the earlier ones. */
+  const retryTurn = useCallback(
+    (tabId: number, id: number, turnIndex: number) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      const card = tab?.results.find((r) => r.id === id);
+      const turn = card?.turns?.[turnIndex];
+      if (!tab || !card || !turn) return;
+      if (turn.status !== "error" && turn.status !== "stopped") return;
+      const plan = retryTurnPlan(card, turnIndex);
+      if (!plan) return;
+      patchResult(tabId, id, turnIndex, {
+        status: "streaming",
+        replace: "",
+        contextNote: plan.note ?? "",
+      });
+      streamResult(tabId, id, "ask", plan.start, turnIndex);
+    },
+    [patchResult, streamResult],
+  );
+
+  /** Retry either a card or one of its turns, chosen by the turn index. */
+  const retryAt = useCallback(
+    (tabId: number, id: number, turnIndex?: number) => {
+      if (turnIndex == null) retryResult(tabId, id);
+      else retryTurn(tabId, id, turnIndex);
+    },
+    [retryResult, retryTurn],
   );
 
   /** Show a result in the reading assistant column, reopening the column
@@ -1272,15 +1402,11 @@ export default function App() {
         content: "",
         status: "streaming",
       };
+      const plan = cardStreamPlan(card);
+      if (plan.note) card.contextNote = plan.note;
       setTabs((ts) => ts.map((t) => (t.id === tabId ? { ...t, split: true, results: [...t.results, card] } : t)));
       focusResult(tabId, id);
-
-      if (kind === "ask") {
-        const history: Message[] = [{ role: "user", content: askUserTurn(text, prompt ?? "", undefined, context) }];
-        streamResult(tabId, id, kind, (d) => llmAsk(history, d));
-      } else {
-        streamResult(tabId, id, kind, (d) => llmTranslate(sourceMarkup || text, context, d));
-      }
+      streamResult(tabId, id, plan.kind, plan.start);
     },
     [streamResult, focusResult],
   );
@@ -1305,13 +1431,11 @@ export default function App() {
         status: "streaming",
         scope: "document",
       };
+      const plan = cardStreamPlan(card);
+      if (plan.note) card.contextNote = plan.note;
       setTabs((ts) => ts.map((t) => (t.id === tabId ? { ...t, split: true, results: [...t.results, card] } : t)));
       focusResult(tabId, id);
-      if (kind === "ask") {
-        streamResult(tabId, id, "ask", (d) => llmAskDocument(prompt ?? "", body, d));
-      } else {
-        streamResult(tabId, id, "translate", (d) => llmTranslateDocument(markup || body, d));
-      }
+      streamResult(tabId, id, plan.kind, plan.start);
     },
     [streamResult, focusResult],
   );
@@ -1325,10 +1449,14 @@ export default function App() {
       if (!tab || !card || card.kind === "note") return;
       if (card.status === "streaming" || (card.turns ?? []).some((t) => t.status === "streaming")) return;
 
-      const history = historyFromCard(card);
-      history.push({ role: "user", content: prompt });
+      const plan = followupPlan(card, prompt);
       const turnIndex = card.turns?.length ?? 0;
-      const turn: ResultTurn = { prompt, content: "", status: "streaming" };
+      const turn: ResultTurn = {
+        prompt,
+        content: "",
+        status: "streaming",
+        contextNote: plan.note,
+      };
       setTabs((ts) =>
         ts.map((t) =>
           t.id === tabId
@@ -1336,7 +1464,7 @@ export default function App() {
             : t,
         ),
       );
-      streamResult(tabId, resultId, "ask", (d) => llmAsk(history, d), turnIndex);
+      streamResult(tabId, resultId, "ask", plan.start, turnIndex);
     },
     [streamResult],
   );
@@ -1357,6 +1485,7 @@ export default function App() {
 
   const removeResult = useCallback(
     (tabId: number, id: number) => {
+      cancelStreams((t, r) => t === tabId && r === id);
       setRemovedResult({ id, ts: Date.now() });
       setTabs((ts) =>
         ts.map((t) => {
@@ -1366,30 +1495,38 @@ export default function App() {
         }),
       );
     },
-    [],
+    [cancelStreams],
   );
 
-  const clearResults = useCallback((tabId: number) => {
-    setClearedResults({ ts: Date.now() });
-    setTabs((ts) => ts.map((t) => (t.id === tabId ? { ...t, results: [], split: false } : t)));
-  }, []);
+  const clearResults = useCallback(
+    (tabId: number) => {
+      cancelStreams((t) => t === tabId);
+      setClearedResults({ ts: Date.now() });
+      setTabs((ts) => ts.map((t) => (t.id === tabId ? { ...t, results: [], split: false } : t)));
+    },
+    [cancelStreams],
+  );
 
   const saveConfig = useCallback((cfg: Config) => {
     setConfig(cfg);
     settingsSave(cfg).catch((err: Error) => console.error("save settings:", err));
   }, []);
 
-  const closeTab = useCallback((id: number) => {
-    const closing = tabsRef.current.find((t) => t.id === id);
-    if (closing) recordRecent(closing);
-    setTabs((ts) => {
-      if (ts.length === 1) return [makeTab()];
-      const idx = ts.findIndex((t) => t.id === id);
-      const next = ts.filter((t) => t.id !== id);
-      setActiveId((cur) => (cur === id ? (next[Math.min(idx, next.length - 1)] ?? next[0]!).id : cur));
-      return next;
-    });
-  }, [recordRecent]);
+  const closeTab = useCallback(
+    (id: number) => {
+      cancelStreams((t) => t === id);
+      const closing = tabsRef.current.find((t) => t.id === id);
+      if (closing) recordRecent(closing);
+      setTabs((ts) => {
+        if (ts.length === 1) return [makeTab()];
+        const idx = ts.findIndex((t) => t.id === id);
+        const next = ts.filter((t) => t.id !== id);
+        setActiveId((cur) => (cur === id ? (next[Math.min(idx, next.length - 1)] ?? next[0]!).id : cur));
+        return next;
+      });
+    },
+    [recordRecent, cancelStreams],
+  );
 
   const openKeys = useMemo(
     () => new Set(tabs.filter((t) => t.kind !== "start" && t.url).map((t) => recentKey(t))),
@@ -1420,6 +1557,58 @@ export default function App() {
   useEffect(() => {
     setAddress(activeTab.url);
   }, [activeTab.id, activeTab.url]);
+
+  // Timers free a document tab's parsed HTML and iframe DOM after it has
+  // been in the background for a while; switching back restores it.
+  useEffect(() => {
+    if (!hydrated.current) return;
+    const inactive = tabs.filter(
+      (t) =>
+        t.id !== activeId &&
+        t.kind !== "start" &&
+        !!t.url &&
+        !t.loading &&
+        !t.dormant &&
+        (t.html !== "" || t.pdf !== undefined),
+    );
+    const wanted = new Set(inactive.map((t) => t.id));
+    for (const [id, timer] of [...releaseTimers.current]) {
+      if (!wanted.has(id)) {
+        window.clearTimeout(timer);
+        releaseTimers.current.delete(id);
+      }
+    }
+    for (const tab of inactive) {
+      if (releaseTimers.current.has(tab.id)) continue;
+      const timer = window.setTimeout(() => {
+        releaseTimers.current.delete(tab.id);
+        if (activeIdRef.current === tab.id) return;
+        setTabs((ts) =>
+          ts.map((t) =>
+            t.id === tab.id && t.id !== activeIdRef.current && !t.loading && t.url
+              ? { ...t, html: "", htmlBase: "", pdf: undefined, dormant: true }
+              : t,
+          ),
+        );
+      }, INACTIVE_TAB_RELEASE_MS);
+      releaseTimers.current.set(tab.id, timer);
+    }
+  }, [tabs, activeId]);
+
+  useEffect(() => {
+    const timers = releaseTimers.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
+
+  // Coming back to a dormant tab reloads its document at once.
+  useEffect(() => {
+    if (!hydrated.current) return;
+    const tab = tabsRef.current.find((t) => t.id === activeId);
+    if (tab?.dormant) restoreDormantTab(tab);
+  }, [activeId, restoreDormantTab]);
 
   // The native title bar's address field, and its buttons, drive the page
   // through events; the page reports the active tab's address back.
@@ -1592,6 +1781,7 @@ export default function App() {
               clearedResults={tab.id === activeId ? clearedResults : null}
               onPatch={patchTab}
               onReload={reloadTab}
+              onOpenLocation={openLocationExternally}
               onOpenFile={openDocument}
               recent={recent}
               openKeys={openKeys}
@@ -1602,6 +1792,8 @@ export default function App() {
               onFollowup={runFollowup}
               onRemoveResult={removeResult}
               onClearResults={clearResults}
+              onStopResult={stopResult}
+              onRetryResult={retryAt}
               onUpdateNote={updateNote}
               onHoverResult={setActiveResult}
               onActivateResult={activateResult}
@@ -1668,965 +1860,5 @@ export default function App() {
         </Suspense>
       )}
     </div>
-  );
-}
-
-/** One tab in the column. A right-click opens a small menu that can collect
- *  the document in the anthology or rename the tab; the new name lives in
- *  the tab and the saved session, never in the document's own file. */
-function SideTabItem({
-  tab,
-  active,
-  canFavorite,
-  favorited,
-  onSelect,
-  onClose,
-  onRename,
-  onEditTags,
-  onRemoveFavorite,
-}: {
-  tab: Tab;
-  active: boolean;
-  canFavorite: boolean;
-  favorited: boolean;
-  onSelect: (id: number) => void;
-  onClose: (id: number) => void;
-  onRename: (id: number, title: string) => void;
-  onEditTags: (id: number) => void;
-  onRemoveFavorite: (id: number) => void;
-}) {
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
-  const cancelled = useRef(false);
-
-  useEffect(() => {
-    if (!editing) return;
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, [editing]);
-
-  // Escape closes the menu wherever the focus is.
-  useEffect(() => {
-    if (!menu) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [menu]);
-
-  const startRename = () => {
-    cancelled.current = false;
-    setDraft(tab.title);
-    setEditing(true);
-  };
-
-  const commit = () => {
-    if (cancelled.current) return;
-    if (draft.trim()) onRename(tab.id, draft);
-    setEditing(false);
-  };
-
-  // Escape must not commit the draft on the blur that follows.
-  const cancel = () => {
-    cancelled.current = true;
-    setEditing(false);
-  };
-
-  return (
-    <div
-      data-kind={tab.kind}
-      data-format={tab.format === "epub" ? "epub" : undefined}
-      data-local={tab.kind === "html" && tab.url.startsWith("/") ? "true" : undefined}
-      className={styles.sideTab + (active ? " " + styles.sideTabActive : "")}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        // Only a document tab carries a name worth renaming.
-        if (tab.kind === "start") return;
-        onSelect(tab.id);
-        // Keep the menu inside the window, clear of any edge.
-        setMenu({
-          x: Math.max(8, Math.min(e.clientX, window.innerWidth - 168)),
-          y: Math.max(8, Math.min(e.clientY, window.innerHeight - 176)),
-        });
-      }}
-    >
-      {editing ? (
-        <input
-          ref={inputRef}
-          className={styles.sideTabRename}
-          aria-label="重命名标签页"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              commit();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              cancel();
-            }
-          }}
-        />
-      ) : (
-        <button className={styles.sideTabButton} onClick={() => onSelect(tab.id)} title={tab.url || tab.title}>
-          <span className={styles.sideTabTitle}>{tab.loading ? "加载中…" : tab.title}</span>
-        </button>
-      )}
-      <button className={styles.sideTabClose} onClick={() => onClose(tab.id)} title="关闭标签页">
-        ×
-      </button>
-      {menu && (
-        <>
-          <div
-            className={styles.tabMenuBackdrop}
-            onClick={() => setMenu(null)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setMenu(null);
-            }}
-          />
-          <div
-            className={styles.tabMenu}
-            role="menu"
-            style={{ left: menu.x, top: menu.y }}
-            onContextMenu={(e) => e.preventDefault()}
-          >
-            {canFavorite && !favorited && (
-              <button
-                type="button"
-                role="menuitem"
-                data-lp-favorite-toggle=""
-                onClick={() => {
-                  setMenu(null);
-                  onEditTags(tab.id);
-                }}
-              >
-                收藏…
-              </button>
-            )}
-            {canFavorite && favorited && (
-              <button
-                type="button"
-                role="menuitem"
-                data-lp-favorite-edit=""
-                onClick={() => {
-                  setMenu(null);
-                  onEditTags(tab.id);
-                }}
-              >
-                编辑标签…
-              </button>
-            )}
-            {canFavorite && favorited && (
-              <button
-                type="button"
-                role="menuitem"
-                data-lp-favorite-toggle=""
-                onClick={() => {
-                  setMenu(null);
-                  onRemoveFavorite(tab.id);
-                }}
-              >
-                取消收藏
-              </button>
-            )}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenu(null);
-                startRename();
-              }}
-            >
-              重命名
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenu(null);
-                onClose(tab.id);
-              }}
-            >
-              关闭标签页
-            </button>
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
-function safeHost(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
-}
-
-function baseName(path: string): string {
-  const name = path.split("/").pop() ?? path;
-  try {
-    return decodeURIComponent(name) || path;
-  } catch {
-    return name;
-  }
-}
-
-/** The badge a document wears in the reading lists. */
-function kindLabel(doc: { kind: string; url: string; format?: string }): string {
-  if (doc.kind === "pdf") return "PDF";
-  if (doc.format === "epub" || /\.epub$/i.test(doc.url)) return "EPUB";
-  if (doc.format === "markdown" || isMarkdownPath(doc.url)) return "MD";
-  return "HTML";
-}
-
-/** markdownName is what a Markdown tab shows as its title: the file name
- *  without the extension, taken from a local path or a URL's last segment. */
-function markdownName(address: string): string {
-  let name = baseName(address);
-  if (/^https?:\/\//i.test(address)) {
-    try {
-      const segment = new URL(address).pathname.split("/").filter(Boolean).pop() ?? "";
-      name = segment ? decodeURIComponent(segment) : safeHost(address);
-    } catch {
-      // Keep the address's own tail.
-    }
-  }
-  return name.replace(/\.(?:md|markdown|mdown|mkd)$/i, "") || name;
-}
-
-/** localDocumentKind decides how to open a local file from its name. */
-function localDocumentKind(path: string): "pdf" | "epub" | "markdown" | "html" {
-  if (/\.pdf$/i.test(path)) return "pdf";
-  if (/\.epub$/i.test(path)) return "epub";
-  if (isMarkdownPath(path)) return "markdown";
-  return "html";
-}
-
-/** localFilePath reads a typed file path or file: URL, null for a web URL. */
-function localFilePath(input: string): string | null {
-  if (input.startsWith("file://")) {
-    try {
-      return decodeURIComponent(new URL(input).pathname);
-    } catch {
-      return null;
-    }
-  }
-  if (input.startsWith("/") && !input.startsWith("//")) return input;
-  return null;
-}
-
-/** historyMatches reports whether the title a record shows mentions the
- *  query; documents without a title are searched by their file name. */
-function historyMatches(doc: RecentDoc, needle: string): boolean {
-  return (doc.title || baseName(doc.url)).toLowerCase().includes(needle);
-}
-
-/** timeAgo words a timestamp for the recent list. */
-function timeAgo(ts: number): string {
-  const seconds = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (seconds < 60) return "刚刚";
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes} 分钟前`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  const days = Math.round(hours / 24);
-  if (days < 30) return `${days} 天前`;
-  return new Date(ts).toLocaleDateString();
-}
-
-interface TabContentProps {
-  tab: Tab;
-  visible: boolean;
-  activeResult: number | null;
-  scrollTo: { id: number; ts: number } | null;
-  focusedResult: { id: number; ts: number } | null;
-  expandResults: boolean;
-  resultFont: string;
-  resultFontFallback: string;
-  resultFontSize: number;
-  docFont: string;
-  docFontFallback: string;
-  docFontSize: number;
-  docWidth: number;
-  /** The appearance choice; the document iframes paint themselves with it. */
-  theme: ThemeId;
-  appearance: Appearance;
-  codeTheme: string;
-  /** How the source text of a result is marked, and in what color. */
-  markStyle: string;
-  markColor: string;
-  removedResult: { id: number; ts: number } | null;
-  clearedResults: { ts: number } | null;
-  onPatch: (tabId: number, patch: Partial<Tab>) => void;
-  onReload: (tabId: number) => void;
-  onOpenFile: (tabId: number) => void;
-  recent: RecentDoc[];
-  openKeys: Set<string>;
-  onOpenRecent: (tabId: number, doc: RecentDoc) => void;
-  onRemoveRecent: (doc: RecentDoc) => void;
-  onAction: (tabId: number, kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) => void;
-  onDocumentAction: (tabId: number, kind: "translate" | "ask", text: string, prompt?: string, markup?: string, images?: DocImage[]) => void;
-  onFollowup: (tabId: number, resultId: number, prompt: string) => void;
-  onRemoveResult: (tabId: number, id: number) => void;
-  onClearResults: (tabId: number) => void;
-  onUpdateNote: (tabId: number, id: number, content: string) => void;
-  onHoverResult: (id: number | null) => void;
-  onActivateResult: (id: number) => void;
-  onFocusResult: (tabId: number, id: number) => void;
-  onFocusHandled: () => void;
-}
-
-const TabContent = memo(function TabContent(props: TabContentProps) {
-  const { tab } = props;
-  /** The document is scrolled past its opening: offer a way back. */
-  const [scrolledDown, setScrolledDown] = useState(false);
-  const [toTop, setToTop] = useState<{ ts: number } | null>(null);
-  const showBackToTop = tab.kind !== "start" && scrolledDown && !tab.loading && !tab.loadError;
-  const action = (kind: "translate" | "ask" | "note", text: string, doc: Document, range: Range, prompt?: string) =>
-    props.onAction(tab.id, kind, text, doc, range, prompt);
-  const docAction = (kind: "translate" | "ask", text: string, prompt?: string, markup?: string, images?: DocImage[]) =>
-    props.onDocumentAction(tab.id, kind, text, prompt, markup, images);
-
-  return (
-    <section className={styles.tabContent + (props.visible ? "" : " " + styles.hidden)}>
-      <div className={styles.main}>
-        {tab.kind === "start" ? (
-          <StartView
-            tabId={tab.id}
-            onOpenFile={props.onOpenFile}
-            recent={props.recent}
-            openKeys={props.openKeys}
-            onOpenRecent={(doc) => props.onOpenRecent(tab.id, doc)}
-            onRemoveRecent={props.onRemoveRecent}
-          />
-        ) : (
-          <div className={styles.mainRow}>
-            <div className={styles.docArea}>
-              {tab.kind === "html" ? (
-                <HtmlView
-                  tab={tab}
-                  readerMode={tab.reader}
-                  onOpenExternal={openExternal}
-                  onAction={action}
-                  onDocumentAction={docAction}
-                  zoom={tab.zoom}
-                  onZoom={(z) => props.onPatch(tab.id, { zoom: clampZoom(z) })}
-                  codeTheme={props.codeTheme}
-                  docFont={props.docFont}
-                  docFontFallback={props.docFontFallback}
-                  docFontSize={props.docFontSize}
-                  docWidth={props.docWidth}
-                  theme={props.theme}
-                  appearance={props.appearance}
-                  markStyle={props.markStyle}
-                  markColor={props.markColor}
-                  activeResult={props.activeResult}
-                  scrollTo={props.scrollTo}
-                  onFocusResult={(id) => props.onFocusResult(tab.id, id)}
-                  removedResult={props.removedResult}
-                  clearedResults={props.clearedResults}
-                  onScrolledDown={setScrolledDown}
-                  toTop={toTop}
-                  onReload={() => props.onReload(tab.id)}
-                />
-              ) : tab.pdf ? (
-                <Suspense fallback={<div className={styles.docLoading}>正在加载 PDF 组件…</div>}>
-                  <PdfView
-                    tab={tab}
-                    onAction={action}
-                    onDocumentAction={docAction}
-                    zoom={tab.zoom}
-                    onZoom={(z) => props.onPatch(tab.id, { zoom: clampZoom(z) })}
-                    activeResult={props.activeResult}
-                    scrollTo={props.scrollTo}
-                    onFocusResult={(id) => props.onFocusResult(tab.id, id)}
-                    removedResult={props.removedResult}
-                    clearedResults={props.clearedResults}
-                    onScrolledDown={setScrolledDown}
-                    toTop={toTop}
-                    onOpenExternal={openExternal}
-                    onReload={() => props.onReload(tab.id)}
-                  />
-                </Suspense>
-              ) : tab.loadError ? (
-                <div className={styles.docError}>
-                  <p className={styles.docErrorTitle}>无法加载 PDF</p>
-                  <p className={styles.docErrorText}>{tab.loadError}</p>
-                  <button type="button" className={styles.docRetry} onClick={() => props.onReload(tab.id)}>
-                    重试
-                  </button>
-                </div>
-              ) : (
-                <div className={styles.docLoading}>正在加载 PDF…</div>
-              )}
-              <ZoomControl zoom={tab.zoom} onChange={(z) => props.onPatch(tab.id, { zoom: clampZoom(z) })} />
-              {showBackToTop && (
-                <button
-                  type="button"
-                  className={
-                    styles.backToTop +
-                    (tab.results.length > 0 && !tab.split ? " " + styles.backToTopAbove : "")
-                  }
-                  onClick={() => setToTop({ ts: Date.now() })}
-                  title="回到文档开头"
-                  aria-label="回到文档开头"
-                >
-                  <ArrowUp size={16} strokeWidth={2.2} aria-hidden />
-                </button>
-              )}
-              {tab.results.length > 0 && !tab.split && (
-                <button className={styles.reopenSplit} onClick={() => props.onPatch(tab.id, { split: true })}>
-                  {tab.results.length} 条结果
-                </button>
-              )}
-            </div>
-            {tab.split && tab.results.length > 0 && (
-              <>
-                <Divider tab={tab} onPatch={props.onPatch} />
-                <div className={styles.resultsWrap} style={{ width: tab.splitWidth }}>
-                  <ResultsPanel
-                    results={tab.results}
-                    imageBase={tab.htmlBase}
-                    expandByDefault={props.expandResults}
-                    focus={props.focusedResult}
-                    resultFont={props.resultFont}
-                    resultFontFallback={props.resultFontFallback}
-                    resultFontSize={props.resultFontSize}
-                    onFocusHandled={props.onFocusHandled}
-                    onRemove={(id) => props.onRemoveResult(tab.id, id)}
-                    onClear={() => props.onClearResults(tab.id)}
-                    onUpdateNote={(id, content) => props.onUpdateNote(tab.id, id, content)}
-                    onCollapse={() => props.onPatch(tab.id, { split: false })}
-                    onHover={props.onHoverResult}
-                    onActivate={props.onActivateResult}
-                    onOpenLink={openExternal}
-                    onFollowup={(resultId, prompt) => props.onFollowup(tab.id, resultId, prompt)}
-                  />
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-    </section>
-  );
-});
-
-/** The floating document zoom control: shrink, reset, grow. */
-function ZoomControl({ zoom, onChange }: { zoom: number; onChange: (zoom: number) => void }) {
-  const percent = Math.round(zoom * 100);
-  const atDefault = Math.abs(zoom - 1) < 0.005;
-  return (
-    <div className={styles.zoomControl} aria-label="文档缩放">
-      <button type="button" onClick={() => onChange(zoom / 1.1)} title="缩小" aria-label="缩小">
-        −
-      </button>
-      <span className={styles.zoomValue}>{percent}%</span>
-      <button type="button" onClick={() => onChange(zoom * 1.1)} title="放大" aria-label="放大">
-        +
-      </button>
-      <button
-        type="button"
-        onClick={() => onChange(1)}
-        title="重置为 100%"
-        aria-label="重置缩放"
-        disabled={atDefault}
-      >
-        ↺
-      </button>
-    </div>
-  );
-}
-
-function Divider({ tab, onPatch }: { tab: Tab; onPatch: (tabId: number, patch: Partial<Tab>) => void }) {
-  const drag = useRef<{ x: number; w: number } | null>(null);
-  return (
-    <div
-      className={styles.divider}
-      onPointerDown={(e) => {
-        e.preventDefault();
-        const panel = e.currentTarget.nextElementSibling as HTMLElement | null;
-        drag.current = { x: e.clientX, w: panel?.offsetWidth ?? 440 };
-        e.currentTarget.setPointerCapture(e.pointerId);
-      }}
-      onPointerMove={(e) => {
-        if (!drag.current) return;
-        const w = drag.current.w - (e.clientX - drag.current.x);
-        // At most half the window: the document keeps the majority.
-        const max = window.innerWidth / 2;
-        onPatch(tab.id, { splitWidth: Math.min(max, Math.max(280, w)) });
-      }}
-      onPointerUp={() => (drag.current = null)}
-    />
-  );
-}
-
-function StartView({
-  tabId,
-  onOpenFile,
-  recent,
-  openKeys,
-  onOpenRecent,
-  onRemoveRecent,
-}: {
-  tabId: number;
-  onOpenFile: (tabId: number) => void;
-  recent: RecentDoc[];
-  openKeys: Set<string>;
-  onOpenRecent: (doc: RecentDoc) => void;
-  onRemoveRecent: (doc: RecentDoc) => void;
-}) {
-  const items = useMemo(() => [...recent].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_HOME_LIMIT), [recent]);
-  return (
-    <div className={styles.start}>
-      <h1 className={styles.startTitle}>青灯伴读</h1>
-      <p className={styles.startSub}>阅读网页、本地 HTML / Markdown / EPUB 与 PDF，划选文字即可翻译、提问或写标记；右键文档可处理整篇正文</p>
-      <div className={styles.startActions}>
-        <Button type="button" variant="secondary" onClick={() => onOpenFile(tabId)}>
-          打开文件
-        </Button>
-      </div>
-      <p className={styles.startHint}>也可以把 PDF / EPUB / HTML / Markdown 文件拖进窗口直接打开</p>
-      {items.length > 0 && (
-        <section className={styles.recent}>
-          <h2 className={styles.recentTitle}>最近阅读</h2>
-          <ul className={styles.recentList}>
-            {items.map((doc) => {
-              const open = openKeys.has(recentKey(doc));
-              return (
-                <li key={recentKey(doc)} className={styles.recentRow}>
-                  <button
-                    type="button"
-                    className={styles.recentItem}
-                    onClick={() => onOpenRecent(doc)}
-                    title={doc.url}
-                  >
-                    <span className={styles.recentKind}>{kindLabel(doc)}</span>
-                    <span className={styles.recentName}>{doc.title || doc.url}</span>
-                    <span className={styles.recentMeta}>
-                      {doc.resultCount > 0 ? `${doc.resultCount} 条 · ` : ""}
-                      {timeAgo(doc.updatedAt)}
-                    </span>
-                  </button>
-                  {!open && (
-                    <button
-                      type="button"
-                      className={styles.recentRemove}
-                      onClick={() => onRemoveRecent(doc)}
-                      title="从最近阅读中移除"
-                      aria-label="从最近阅读中移除"
-                    >
-                      ×
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-    </div>
-  );
-}
-
-/** The right column: every document read before, newest first. Selecting
- *  one restores the context it had when it was last read. */
-function HistoryPanel({
-  recent,
-  activeKeys,
-  onSelect,
-  onRemove,
-  onClose,
-}: {
-  recent: RecentDoc[];
-  activeKeys: Set<string>;
-  onSelect: (doc: RecentDoc) => void;
-  onRemove: (doc: RecentDoc) => void;
-  onClose: () => void;
-}) {
-  const [query, setQuery] = useState("");
-  // With nothing left to search, the field goes away; drop its text too.
-  useEffect(() => {
-    if (recent.length === 0) setQuery("");
-  }, [recent.length]);
-  const needle = query.trim().toLowerCase();
-  const items = useMemo(() => {
-    const sorted = [...recent].sort((a, b) => b.updatedAt - a.updatedAt);
-    return needle ? sorted.filter((doc) => historyMatches(doc, needle)) : sorted;
-  }, [recent, needle]);
-  return (
-    <aside className={styles.history} aria-label="阅读历史">
-      <header className={styles.historyHeader}>
-        <span className={styles.historyTitle}>
-          阅读历史
-          {recent.length > 0
-            ? ` · ${needle ? `${items.length}/${recent.length}` : recent.length}`
-            : ""}
-        </span>
-        <button
-          className={styles.historyClose}
-          onClick={onClose}
-          title="收起阅读历史"
-          aria-label="收起阅读历史"
-        >
-          ×
-        </button>
-      </header>
-      {recent.length > 0 && (
-        <div className={styles.historySearch}>
-          <Search
-            className={styles.historySearchIcon}
-            size={13}
-            strokeWidth={1.8}
-            aria-hidden="true"
-          />
-          <input
-            type="text"
-            className={styles.historySearchInput}
-            aria-label="搜索阅读历史"
-            placeholder="搜索文档标题"
-            spellCheck={false}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && query) {
-                e.stopPropagation();
-                setQuery("");
-              }
-            }}
-          />
-          {query && (
-            <button
-              type="button"
-              className={styles.historySearchClear}
-              onClick={() => setQuery("")}
-              title="清除搜索"
-              aria-label="清除搜索"
-            >
-              ×
-            </button>
-          )}
-        </div>
-      )}
-      {recent.length === 0 ? (
-        <p className={styles.historyEmpty}>还没有阅读记录。打开过的文档会按时间列在这里。</p>
-      ) : items.length === 0 ? (
-        <p className={styles.historyEmpty}>没有匹配「{query.trim()}」的阅读记录。</p>
-      ) : (
-        <ul className={styles.historyList}>
-          {items.map((doc) => {
-            const open = activeKeys.has(recentKey(doc));
-            return (
-              <li key={recentKey(doc)} className={styles.historyRowItem}>
-                <button
-                  type="button"
-                  data-lp-history-item=""
-                  className={styles.historyItem + (open ? " " + styles.historyItemOpen : "")}
-                  onClick={() => onSelect(doc)}
-                  title={doc.url}
-                >
-                  <span className={styles.historyRow}>
-                    <span className={styles.historyKind}>{kindLabel(doc)}</span>
-                    <span className={styles.historyName}>{doc.title || baseName(doc.url)}</span>
-                    {open && <span className={styles.historyOpenDot} title="已在标签页中打开" />}
-                  </span>
-                  <span className={styles.historyMeta}>
-                    {doc.resultCount > 0 ? `${doc.resultCount} 条结果 · ` : ""}
-                    {timeAgo(doc.updatedAt)}
-                  </span>
-                </button>
-                {!open && (
-                  <button
-                    type="button"
-                    className={styles.historyRemove}
-                    onClick={() => onRemove(doc)}
-                    title="从阅读历史中移除"
-                    aria-label="从阅读历史中移除"
-                  >
-                    ×
-                  </button>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </aside>
-  );
-}
-
-/** The anthology page: documents the reader collected from a tab's menu,
- *  kept for another sitting. A click opens one; × takes it out again, and
- *  the reader can search the titles or filter by the labels they added. */
-function AnthologyPage({
-  favorites,
-  openKeys,
-  onSelect,
-  onEditTags,
-  onRemove,
-  onClose,
-}: {
-  favorites: FavoriteDoc[];
-  openKeys: Set<string>;
-  onSelect: (doc: FavoriteDoc) => void;
-  onEditTags: (doc: FavoriteDoc) => void;
-  onRemove: (doc: FavoriteDoc) => void;
-  onClose: () => void;
-}) {
-  const [query, setQuery] = useState("");
-  const [activeTag, setActiveTag] = useState<string | null>(null);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  // With nothing left to search, the field and its filter go away.
-  useEffect(() => {
-    if (favorites.length === 0) {
-      setQuery("");
-      setActiveTag(null);
-    }
-  }, [favorites.length]);
-
-  const items = useMemo(
-    () => [...favorites].sort((a, b) => b.favoritedAt - a.favoritedAt),
-    [favorites],
-  );
-
-  /** Every label in the anthology, with how many documents carry it. */
-  const tags = useMemo(() => {
-    const counts = new Map<string, { label: string; count: number }>();
-    for (const doc of favorites) {
-      for (const label of doc.tags ?? []) {
-        const key = label.toLowerCase();
-        const entry = counts.get(key);
-        if (entry) entry.count += 1;
-        else counts.set(key, { label, count: 1 });
-      }
-    }
-    return [...counts.values()].sort((a, b) => a.label.localeCompare(b.label, "zh-Hans-CN"));
-  }, [favorites]);
-
-  // A label stops filtering once its last document leaves the anthology.
-  useEffect(() => {
-    if (activeTag && !tags.some((entry) => entry.label.toLowerCase() === activeTag.toLowerCase())) {
-      setActiveTag(null);
-    }
-  }, [tags, activeTag]);
-
-  const needle = query.trim().toLowerCase();
-  const filtered = useMemo(
-    () =>
-      items.filter((doc) => {
-        if (
-          activeTag &&
-          !(doc.tags ?? []).some((label) => label.toLowerCase() === activeTag.toLowerCase())
-        ) {
-          return false;
-        }
-        return !needle || (doc.title || baseName(doc.url)).toLowerCase().includes(needle);
-      }),
-    [items, activeTag, needle],
-  );
-
-  const summary =
-    items.length === 0
-      ? "收藏的文档会出现在这里"
-      : filtered.length === items.length
-        ? `收藏了 ${items.length} 篇文档`
-        : `收藏了 ${items.length} 篇文档 · 显示 ${filtered.length} 篇`;
-
-  return (
-    <section className={styles.anthology} aria-label="文选">
-      <div className={styles.anthologyInner}>
-        <header className={styles.anthologyHeader}>
-          <div>
-            <h1 className={styles.anthologyTitle}>文选</h1>
-            <p className={styles.anthologySub}>{summary}</p>
-          </div>
-          <button
-            type="button"
-            className={styles.anthologyClose}
-            onClick={onClose}
-            title="关闭文选"
-            aria-label="关闭文选"
-          >
-            ×
-          </button>
-        </header>
-
-        {items.length === 0 ? (
-          <div className={styles.anthologyEmpty}>
-            <p className={styles.anthologyEmptyTitle}>还没有收藏的文档</p>
-            <p className={styles.anthologyEmptyHint}>
-              在左侧标签页的标题上右键，选择「收藏」，文档就会留在这里，方便以后继续阅读。
-            </p>
-          </div>
-        ) : (
-          <>
-            <div className={styles.anthologyTools}>
-              <div className={styles.anthologySearch}>
-                <Search
-                  className={styles.anthologySearchIcon}
-                  size={14}
-                  strokeWidth={1.8}
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  className={styles.anthologySearchInput}
-                  aria-label="搜索收藏文档"
-                  placeholder="搜索文档标题"
-                  spellCheck={false}
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape" && query) {
-                      e.stopPropagation();
-                      setQuery("");
-                    }
-                  }}
-                />
-                {query && (
-                  <button
-                    type="button"
-                    className={styles.anthologySearchClear}
-                    onClick={() => setQuery("")}
-                    title="清除搜索"
-                    aria-label="清除搜索"
-                  >
-                    ×
-                  </button>
-                )}
-              </div>
-
-              {tags.length > 0 && (
-                <div className={styles.anthologyFilters} role="group" aria-label="按标签筛选">
-                  <span className={styles.anthologyFilterLabel}>标签</span>
-                  <button
-                    type="button"
-                    className={
-                      styles.anthologyFilterChip + (activeTag === null ? " " + styles.anthologyFilterChipActive : "")
-                    }
-                    aria-pressed={activeTag === null}
-                    onClick={() => setActiveTag(null)}
-                  >
-                    全部
-                  </button>
-                  {tags.map(({ label, count }) => {
-                    const active = activeTag !== null && activeTag.toLowerCase() === label.toLowerCase();
-                    return (
-                      <button
-                        key={label}
-                        type="button"
-                        data-lp-anthology-tag=""
-                        className={
-                          styles.anthologyFilterChip + (active ? " " + styles.anthologyFilterChipActive : "")
-                        }
-                        aria-pressed={active}
-                        onClick={() => setActiveTag(active ? null : label)}
-                      >
-                        {label}
-                        <span className={styles.anthologyFilterCount}>{count}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {filtered.length === 0 ? (
-              <div className={styles.anthologyEmpty}>
-                <p className={styles.anthologyEmptyTitle}>没有匹配的收藏文档</p>
-                <p className={styles.anthologyEmptyHint}>
-                  {needle ? `没有标题包含「${query.trim()}」的文档。` : `没有带「${activeTag}」标签的文档。`}
-                </p>
-              </div>
-            ) : (
-              <ul className={styles.anthologyList}>
-                {filtered.map((doc) => {
-                  const open = openKeys.has(recentKey(doc));
-                  return (
-                    <li key={recentKey(doc)} className={styles.anthologyRowItem}>
-                      <div className={styles.anthologyRowMain}>
-                        <button
-                          type="button"
-                          data-lp-anthology-item=""
-                          className={styles.anthologyItem}
-                          onClick={() => onSelect(doc)}
-                          title={doc.url}
-                        >
-                          <span className={styles.anthologyKind}>{kindLabel(doc)}</span>
-                          <span className={styles.anthologyText}>
-                            <span className={styles.anthologyName}>{doc.title || baseName(doc.url)}</span>
-                            <span className={styles.anthologyMeta}>
-                              {doc.resultCount > 0 ? `${doc.resultCount} 条结果 · ` : ""}
-                              {doc.source === "file" ? "本地文件" : safeHost(doc.url)}
-                              {` · 收藏于 ${timeAgo(doc.favoritedAt)}`}
-                              {open ? " · 已在标签页中打开" : ""}
-                            </span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.anthologyTagEdit}
-                          onClick={() => onEditTags(doc)}
-                          title="编辑标签"
-                          aria-label="编辑标签"
-                        >
-                          <Tag size={14} strokeWidth={1.8} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.anthologyRemove}
-                          onClick={() => onRemove(doc)}
-                          title="取消收藏"
-                          aria-label="取消收藏"
-                        >
-                          ×
-                        </button>
-                      </div>
-                      {(doc.tags ?? []).length > 0 && (
-                        <div className={styles.anthologyRowTags}>
-                          {(doc.tags ?? []).map((label) => {
-                            const active = activeTag !== null && activeTag.toLowerCase() === label.toLowerCase();
-                            return (
-                              <button
-                                key={label}
-                                type="button"
-                                data-lp-anthology-item-tag=""
-                                className={
-                                  styles.anthologyTag + (active ? " " + styles.anthologyTagActive : "")
-                                }
-                                aria-pressed={active}
-                                title={`只看「${label}」标签`}
-                                onClick={() => setActiveTag(active ? null : label)}
-                              >
-                                {label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </>
-        )}
-      </div>
-    </section>
   );
 }

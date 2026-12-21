@@ -24,17 +24,8 @@ import { emphasisTokenizer } from "@/markdown-emphasis";
 import { repairListMarkers } from "@/markdown-lists";
 import { mathExtensions } from "@/markdown-math";
 import { renderSvgSource, svgImg } from "@/svg-embed";
+import { isSafeRichImageSrc, isSafeRichLink } from "@/sanitize-rules";
 import type { DocImage } from "@/types";
-
-/** The URL schemes a link may use. */
-const SAFE_URL = /^(?:https?:|mailto:)/i;
-
-/** safeUrl checks an attribute value: quotes are escaped where it is
- *  used, so a URL cannot smuggle in an attribute; only safe schemes and
- *  images pass. */
-function safeUrl(v: string): boolean {
-  return SAFE_URL.test(v.replace(/[\t\n\r]/g, "").trim());
-}
 
 /** escapeHtml escapes the characters that make markup. */
 function escapeHtml(s: string): string {
@@ -204,11 +195,11 @@ export function sanitizeHtmlFragment(html: string): string {
     }
     if (tag === "a") {
       const href = el.getAttribute("href") ?? "";
-      if (!safeUrl(href)) el.removeAttribute("href");
+      if (!isSafeRichLink(href)) el.removeAttribute("href");
     }
     if (tag === "img") {
       const src = el.getAttribute("src") ?? "";
-      if (!/^(?:https?:|data:image\/)/i.test(src.replace(/[\t\n\r]/g, "").trim())) el.remove();
+      if (!isSafeRichImageSrc(src)) el.remove();
     }
   };
   for (const el of [...doc.body.children]) clean(el);

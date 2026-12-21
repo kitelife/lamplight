@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { diag } from "@/diag";
 import { BACK_TO_TOP_OFFSET } from "@/doc-scroll";
 import { renderGraphvizInDocument } from "@/graphviz";
@@ -119,11 +119,9 @@ interface Props {
   toTop: { ts: number } | null;
   /** Retry loading the document after a failed fetch. */
   onReload: () => void;
+  /** Open the document's address outside the app. */
+  onOpenLocation: (address: string) => void;
 }
-
-/** How the sanitized page is shown. Sandboxed first; plain if the engine
- *  keeps even allow-same-origin srcdoc frames opaque (old WebKit). */
-type FrameMode = "sandbox" | "plain";
 
 /** One event the relay script inside a sanitized page sends up. */
 type FrameEvent =
@@ -157,7 +155,7 @@ const frameHandlers = new Map<HTMLIFrameElement, (ev: FrameEvent) => void>();
 };
 
 /** The left pane of an HTML tab: an iframe with the sanitized page. */
-export function HtmlView({
+export const HtmlView = memo(function HtmlView({
   tab,
   readerMode,
   onOpenExternal,
@@ -182,13 +180,13 @@ export function HtmlView({
   onScrolledDown,
   toTop,
   onReload,
+  onOpenLocation,
 }: Props) {
   const paneRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [sel, setSel] = useState<SelectionAt | null>(null);
   /** The document's context menu, in viewport coordinates. */
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  const [frameMode, setFrameMode] = useState<FrameMode>("sandbox");
   /** null = attaching, true = wired, false = not accessible. */
   const [docReady, setDocReady] = useState<boolean | null>(null);
   /** The wired page shows no text and no media: a JavaScript-only shell. */
@@ -269,10 +267,9 @@ export function HtmlView({
   // about:blank, soon replaced by the srcdoc page, so the frame is wired
   // only once the injected <base> marker is there. Its events arrive
   // through the relay script it carries (see sanitize.ts), not through
-  // listeners attached here: WebKit does not deliver those. If the
-  // document never becomes accessible — an engine that sandboxes srcdoc
-  // frames regardless of allow-same-origin — retry once without the
-  // sandbox: the page is sanitized, its only script is our relay.
+  // listeners attached here: WebKit does not deliver those. The frame is
+  // always sandboxed; an engine that keeps the srcdoc document opaque is
+  // reported as a load failure instead of dropping the sandbox.
   useEffect(() => {
     setSel(null);
     setMenu(null);
@@ -378,7 +375,7 @@ export function HtmlView({
       setDocReady(true);
       // Tell tests (and the dump in e2e_test.go) the frame is wired.
       iframe.dataset.lpReady = "1";
-      diag("attach", { mode: frameMode });
+      diag("attach", { mode: "sandbox" });
       // A selection may already exist (made before the relay was heard);
       // read it once now.
       checkSelection();
@@ -396,7 +393,7 @@ export function HtmlView({
     };
     iframeRef.current?.addEventListener("load", onLoad);
 
-    const giveUpAfter = frameMode === "sandbox" ? 60 : 20; // attempts × 100ms
+    const giveUpAfter = 60; // attempts × 100ms
     const poll = (attempt: number) => {
       if (stopped) return;
       if (attach()) return;
@@ -404,13 +401,8 @@ export function HtmlView({
         timer = window.setTimeout(() => poll(attempt + 1), 100);
         return;
       }
-      if (frameMode === "sandbox") {
-        console.warn("[lamplight] sandboxed srcdoc not accessible; retrying without sandbox");
-        setFrameMode("plain"); // remounts the iframe, effect runs again
-      } else {
-        console.warn("[lamplight] iframe document not accessible");
-        setDocReady(false);
-      }
+      console.warn("[lamplight] iframe document not accessible");
+      setDocReady(false);
     };
     poll(0);
 
@@ -424,7 +416,7 @@ export function HtmlView({
         delete wired.dataset.lpReady;
       }
     };
-  }, [tab.html, frameMode, checkSelection, reportScroll]);
+  }, [tab.html, checkSelection, reportScroll]);
 
   // Scale the sanitized page with CSS zoom, which keeps the frame's own
   // viewport (and therefore selection coordinates) intact. It rides on the
@@ -442,7 +434,7 @@ export function HtmlView({
     };
     frame = window.requestAnimationFrame(apply);
     return () => window.cancelAnimationFrame(frame);
-  }, [zoom, docReady, frameLoaded, tab.html, frameMode]);
+  }, [zoom, docReady, frameLoaded, tab.html]);
 
   // Reader mode puts the page's main body in the reader's own typography;
   // leaving it puts the page back as it came, marks and all. The body's
@@ -477,7 +469,7 @@ export function HtmlView({
     );
     setActiveMark(doc, activeResultRef.current);
     // Typography changes are handled below without rebuilding the page.
-  }, [readerMode, docReady, tab.html, frameMode, frameLoaded]);
+  }, [readerMode, docReady, tab.html, frameLoaded]);
 
   // Reader mode follows later changes to the theme, face and measure: the
   // page stays as the reader extracted it, and only its look is rewritten.
@@ -492,7 +484,6 @@ export function HtmlView({
     readerMode,
     docReady,
     tab.html,
-    frameMode,
     theme,
     appearance,
     docFont,
@@ -510,7 +501,7 @@ export function HtmlView({
     const root = doc?.documentElement;
     if (!root) return;
     applyMarkStyle(root, markStyle, markColor);
-  }, [docReady, frameLoaded, tab.html, tab.format, frameMode, markStyle, markColor]);
+  }, [docReady, frameLoaded, tab.html, tab.format, markStyle, markColor]);
 
   // A Markdown or EPUB document's body wears the font and size configured
   // for it. The page was rendered and cached without these choices, so they
@@ -552,7 +543,7 @@ export function HtmlView({
       `;
     }
     style.textContent = css;
-  }, [docReady, frameLoaded, tab.html, tab.format, frameMode, docFont, docFontFallback, docFontSize]);
+  }, [docReady, frameLoaded, tab.html, tab.format, docFont, docFontFallback, docFontSize]);
 
   // A Markdown document's body column is as wide as the reader asked. The
   // page is rendered and cached without that choice, so it rides in as a
@@ -571,7 +562,7 @@ export function HtmlView({
       head.appendChild(style);
     }
     style.textContent = `article { max-width: ${clampDocWidth(docWidth)}px; }`;
-  }, [docReady, frameLoaded, tab.html, tab.format, frameMode, docWidth]);
+  }, [docReady, frameLoaded, tab.html, tab.format, docWidth]);
 
   useEffect(() => {
     setSel(null);
@@ -710,7 +701,7 @@ export function HtmlView({
       );
     }
     style.textContent = rules.join("\n");
-  }, [docReady, frameLoaded, tab.html, tab.format, frameMode, theme, appearance, codeTheme]);
+  }, [docReady, frameLoaded, tab.html, tab.format, theme, appearance, codeTheme]);
 
   // Highlight once the page has fully loaded: a document wired before its
   // body finished parsing would miss the blocks still to come.
@@ -787,18 +778,34 @@ export function HtmlView({
           </div>
         ) : tab.html ? (
           <iframe
-            key={frameMode}
             ref={iframeRef}
             className={styles.docFrame}
             title={tab.title || tab.url}
             srcDoc={tab.html}
-            sandbox={frameMode === "sandbox" ? "allow-scripts allow-same-origin" : undefined}
+            sandbox="allow-scripts allow-same-origin"
           />
         ) : null}
         {docReady === false && !tab.loading && (
           <p className={styles.paneBanner}>无法访问页面内容，请右键 → Inspect Element 查看控制台日志并反馈</p>
         )}
-        {bodyEmpty && docReady && !tab.loading && !tab.loadError && (
+        {tab.renderError && !tab.loading && !tab.loadError && (
+          <div className={styles.renderBanner} role="status">
+            <span>{tab.renderError}</span>
+            <span className={styles.renderBannerActions}>
+              <button type="button" className={styles.renderBannerAction} onClick={onReload}>
+                重新渲染
+              </button>
+              <button
+                type="button"
+                className={styles.renderBannerAction}
+                onClick={() => onOpenLocation(tab.url)}
+              >
+                在浏览器中打开
+              </button>
+            </span>
+          </div>
+        )}
+        {bodyEmpty && docReady && !tab.loading && !tab.loadError && !tab.renderError && (
           <p className={styles.paneBanner} role="status">
             页面没有可见正文：该站点可能依赖 JavaScript 渲染，抓取后仍为空。可复制链接到浏览器中打开。
           </p>
@@ -831,4 +838,4 @@ export function HtmlView({
       <DocToc entries={toc} onSelect={jumpToHeading} closeSignal={tocDismiss} />
     </div>
   );
-}
+});

@@ -5,8 +5,10 @@ export type TabKind = "start" | "html" | "pdf";
 export interface ResultTurn {
   prompt: string;
   content: string;
-  status: "streaming" | "done" | "error";
+  status: "streaming" | "done" | "error" | "stopped";
   error?: string;
+  /** Shown when the context budget trimmed this turn's input. */
+  contextNote?: string;
 }
 
 /** One picture the document body shows, kept at the marker a whole-body
@@ -47,8 +49,10 @@ export interface ResultItem {
   images?: DocImage[];
   prompt?: string;
   content: string;
-  status: "streaming" | "done" | "error";
+  status: "streaming" | "done" | "error" | "stopped";
   error?: string;
+  /** Shown when the context budget trimmed this card's input. */
+  contextNote?: string;
   /** Follow-up questions and answers, oldest first. */
   turns?: ResultTurn[];
   /** "document" when this result covers the page's main body rather than a
@@ -81,6 +85,8 @@ export interface Tab {
   url: string;
   loading: boolean;
   loadError: string;
+  /** Why a script-rendered page fell back to its fetched shell; "" when none. */
+  renderError: string;
   /** Sanitized HTML for the iframe srcdoc, with the base URL injected. */
   html: string;
   htmlBase: string;
@@ -95,4 +101,7 @@ export interface Tab {
   splitWidth: number;
   /** Document zoom, 1 = 100%. */
   zoom: number;
+  /** The document was released while the tab sat in the background; it
+   *  reloads when the reader comes back. Never persisted. */
+  dormant?: boolean;
 }

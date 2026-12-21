@@ -36,6 +36,10 @@ interface Props {
   onOpenLink?: (url: string) => void;
   /** Continue a translation or ask card with a follow-up question. */
   onFollowup?: (resultId: number, prompt: string) => void;
+  /** Stop a running request; turnIndex targets a follow-up turn. */
+  onStop?: (resultId: number, turnIndex?: number) => void;
+  /** Retry a failed or stopped card or turn. */
+  onRetry?: (resultId: number, turnIndex?: number) => void;
   /** Replace the body of a note. */
   onUpdateNote?: (id: number, content: string) => void;
 }
@@ -57,6 +61,8 @@ export const ResultsPanel = memo(function ResultsPanel({
   onActivate,
   onOpenLink,
   onFollowup,
+  onStop,
+  onRetry,
   onUpdateNote,
 }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -177,6 +183,8 @@ export const ResultsPanel = memo(function ResultsPanel({
             onOpenLink={onOpenLink}
             onUpdateNote={onUpdateNote}
             onFollowup={onFollowup}
+            onStop={onStop}
+            onRetry={onRetry}
             followupEnabled={r.kind !== "note" && !busy(r)}
           />
         ))}
@@ -232,6 +240,8 @@ const ResultCard = memo(function ResultCard({
   onActivate,
   onOpenLink,
   onFollowup,
+  onStop,
+  onRetry,
   onUpdateNote,
   followupEnabled,
 }: {
@@ -251,6 +261,8 @@ const ResultCard = memo(function ResultCard({
   onOpenLink?: (url: string) => void;
   /** Continue this card's conversation; the id is this card's. */
   onFollowup?: (resultId: number, prompt: string) => void;
+  onStop?: (resultId: number, turnIndex?: number) => void;
+  onRetry?: (resultId: number, turnIndex?: number) => void;
   /** Whether this card may be continued right now. */
   followupEnabled: boolean;
   onUpdateNote?: (id: number, content: string) => void;
@@ -305,6 +317,20 @@ const ResultCard = memo(function ResultCard({
           </span>
         </button>
         <div className={styles.cardHeaderActions}>
+          {result.status === "streaming" && onStop && (
+            <button
+              type="button"
+              className={styles.cardStop}
+              onClick={() => {
+                setCollapsed(false);
+                onStop(result.id);
+              }}
+              title="停止生成"
+              aria-label="停止生成"
+            >
+              停止
+            </button>
+          )}
           <button
             className={styles.cardCollapse}
             onClick={() => setCollapsed((v) => !v)}
@@ -344,6 +370,7 @@ const ResultCard = memo(function ResultCard({
             : result.sourceText}
       </p>
       {result.kind === "ask" && result.prompt && <p className={styles.cardPrompt}>？{result.prompt}</p>}
+      {result.contextNote && <p className={styles.contextNote}>{result.contextNote}</p>}
       {!collapsed && (
         <>
           <div className={styles.cardBody}>
@@ -395,14 +422,45 @@ const ResultCard = memo(function ResultCard({
               <p className={styles.cardContent}>{result.content}</p>
             )}
             {result.status === "streaming" && result.content && <span className={styles.caret} />}
-            {result.status === "error" && <p className={styles.cardError}>{result.error ?? "生成失败"}</p>}
+            {result.status === "error" && (
+              <div className={styles.resultNotice}>
+                <span className={styles.cardError}>{result.error ?? "生成失败"}</span>
+                {onRetry && (
+                  <button type="button" className={styles.cardRetry} onClick={() => onRetry(result.id)}>
+                    重试
+                  </button>
+                )}
+              </div>
+            )}
+            {result.status === "stopped" && (
+              <div className={styles.resultNotice}>
+                <span className={styles.cardStopped}>已停止生成</span>
+                {onRetry && (
+                  <button type="button" className={styles.cardRetry} onClick={() => onRetry(result.id)}>
+                    重试
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           {result.turns?.map((turn, i) => (
             <div className={styles.turn} key={i}>
               <p className={styles.cardPrompt}>
                 <span className={styles.turnTag}>追问</span>
                 {turn.prompt}
+                {turn.status === "streaming" && onStop && (
+                  <button
+                    type="button"
+                    className={styles.turnStop}
+                    onClick={() => onStop(result.id, i)}
+                    title="停止生成"
+                    aria-label="停止生成"
+                  >
+                    停止
+                  </button>
+                )}
               </p>
+              {turn.contextNote && <p className={styles.contextNote}>{turn.contextNote}</p>}
               <div className={styles.cardBody}>
                 {turn.status === "streaming" && !turn.content ? (
                   <Skeleton label="正在生成" lines={2} />
@@ -417,7 +475,26 @@ const ResultCard = memo(function ResultCard({
                   />
                 )}
                 {turn.status === "streaming" && turn.content && <span className={styles.caret} />}
-                {turn.status === "error" && <p className={styles.cardError}>{turn.error ?? "生成失败"}</p>}
+                {turn.status === "error" && (
+                  <div className={styles.resultNotice}>
+                    <span className={styles.cardError}>{turn.error ?? "生成失败"}</span>
+                    {onRetry && (
+                      <button type="button" className={styles.cardRetry} onClick={() => onRetry(result.id, i)}>
+                        重试
+                      </button>
+                    )}
+                  </div>
+                )}
+                {turn.status === "stopped" && (
+                  <div className={styles.resultNotice}>
+                    <span className={styles.cardStopped}>已停止生成</span>
+                    {onRetry && (
+                      <button type="button" className={styles.cardRetry} onClick={() => onRetry(result.id, i)}>
+                        重试
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           ))}

@@ -2,6 +2,13 @@ import { loadKatex } from "@/katex-runtime";
 import { mathStyle, pageUsesMath, renderMathInDocument } from "@/math-render";
 import { extractPageTex } from "@/tex-macros";
 import { dropEmptyBlocks, stripStrayBreaks } from "@/html-clean";
+import {
+  URL_ATTRS,
+  isSafeAttrName,
+  isSafeCss,
+  isSafeDocumentUrl,
+  isUnsafeSrcset,
+} from "@/sanitize-rules";
 
 /** Styles injected into sanitized documents so shared marks render there. */
 const DOC_MARK_CSS = `
@@ -32,17 +39,56 @@ const DOC_MARK_CSS = `
   }
 `;
 
-const DROP_TAGS = "script, noscript, template, iframe, frame, frameset, object, embed, applet";
+/** Elements removed with all their content: active, scripted or
+ *  interactive parts of the page the reader never needs. */
+const DROP_TAGS = new Set([
+  "script", "noscript", "template", "iframe", "frame", "frameset", "object",
+  "embed", "applet", "meta", "base", "button", "select", "textarea",
+  "option", "optgroup", "datalist", "canvas", "dialog", "marquee", "audio",
+  "animate", "animatemotion", "animatetransform", "set", "discard",
+]);
 
-/** The URL schemes that run code when navigated to. */
-const DANGEROUS_SCHEMES = ["javascript:", "jscript:", "livescript:", "vbscript:"];
+/** Elements kept as written. Anything not listed (and not in DROP_TAGS) is
+ *  unwrapped: its children stay, the unknown wrapper disappears. */
+const KEEP_TAGS = new Set([
+  "html", "head", "body", "title", "link", "style",
+  "a", "abbr", "address", "article", "aside", "b", "bdi", "bdo", "blockquote",
+  "br", "caption", "cite", "code", "col", "colgroup", "data", "dd", "del", "input",
+  "details", "dfn", "div", "dl", "dt", "em", "figcaption", "figure", "footer",
+  "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "i", "img",
+  "ins", "kbd", "label", "mark", "menu", "nav", "ol", "p", "picture", "pre",
+  "q", "rp", "rt", "ruby", "s", "samp", "section", "small", "source", "span",
+  "strike", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot",
+  "th", "thead", "time", "tr", "track", "u", "ul", "var", "video", "wbr",
+  // Inline SVG and MathML: kept for diagrams and formulas, with their own
+  // script/animation elements already removed above.
+  "svg", "g", "defs", "symbol", "use", "path", "rect", "circle", "ellipse",
+  "line", "polyline", "polygon", "text", "tspan", "textpath", "desc", "marker",
+  "pattern", "lineargradient", "radialgradient", "stop", "clippath", "mask",
+  "filter", "feblend", "fecolormatrix", "fecomponenttransfer", "fecomposite",
+  "feconvolvematrix", "fediffuselighting", "fedisplacementmap", "fedistantlight",
+  "fedropshadow", "feflood", "fefunca", "fefuncb", "fefuncg", "fefuncr",
+  "fegaussianblur", "feimage", "femerge", "femergenode", "femorphology",
+  "feoffset", "fepointlight", "fespecularlighting", "fespotlight", "fetile",
+  "feturbulence", "image", "foreignobject", "switch", "view",
+  "math", "mi", "mn", "mo", "ms", "mtext", "mrow", "mfrac", "msqrt", "mroot",
+  "mstyle", "mspace", "mpadded", "menclose", "msub", "msup", "msubsup",
+  "munder", "mover", "munderover", "mmultiscripts", "mprescripts", "none",
+  "mtable", "mtr", "mtd", "mlabeledtr", "maction", "semantics", "annotation",
+  "annotation-xml", "mglyph", "merror", "phantom",
+]);
 
-/** Reports an attribute value that would run code when navigated to. The
- *  parser has already decoded entities; URL parsing strips tabs and
- *  newlines, so a scheme can hide behind them. */
-function isScriptUrl(value: string): boolean {
-  const v = value.replace(/[\t\n\r]/g, "").trim().toLowerCase();
-  return DANGEROUS_SCHEMES.some((s) => v.startsWith(s));
+/** Random nonce for the one inline script the sanitized page runs. */
+function randomNonce(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let out = "";
+  for (const b of bytes) out += b.toString(16).padStart(2, "0");
+  return out;
 }
 
 /** The relay is the one script the sanitized page runs (the sandbox gets
@@ -145,6 +191,69 @@ const RELAY_SRC = `
 })();
 `;
 
+/** cleanDom walks the parsed document and keeps only allow-listed
+ *  elements and safe attributes. */
+function cleanDom(doc: Document): void {
+  const root = doc.documentElement;
+  if (!root) return;
+  const cleanElement = (el: Element): void => {
+    const tag = el.localName.toLowerCase();
+    if (DROP_TAGS.has(tag)) {
+      el.remove();
+      return;
+    }
+    if (tag === "link") {
+      const rel = (el.getAttribute("rel") ?? "").toLowerCase();
+      const href = el.getAttribute("href") ?? "";
+      if (!rel.includes("stylesheet") || !isSafeDocumentUrl("link", "href", href)) {
+        el.remove();
+        return;
+      }
+      cleanAttrs(el, tag);
+      return;
+    }
+    for (const child of Array.from(el.children)) cleanElement(child);
+    if (!KEEP_TAGS.has(tag)) {
+      el.replaceWith(...Array.from(el.childNodes));
+      return;
+    }
+    cleanAttrs(el, tag);
+  };
+  for (const child of Array.from(root.children)) cleanElement(child);
+  cleanAttrs(root, root.localName.toLowerCase());
+}
+
+/** cleanAttrs removes event handlers, dangerous attributes and unsafe
+ *  URLs or CSS from one kept element. */
+function cleanAttrs(el: Element, tag: string): void {
+  for (const attr of Array.from(el.attributes)) {
+    const name = attr.name.toLowerCase();
+    if (!isSafeAttrName(name)) {
+      el.removeAttribute(attr.name);
+      continue;
+    }
+    if (name === "style") {
+      if (!isSafeCss(attr.value)) el.removeAttribute(attr.name);
+      continue;
+    }
+    if (name === "srcset" || name === "imagesrcset") {
+      if (isUnsafeSrcset(attr.value)) el.removeAttribute(attr.name);
+      continue;
+    }
+    if (URL_ATTRS.has(name) && !isSafeDocumentUrl(tag, name, attr.value)) {
+      el.removeAttribute(attr.name);
+    }
+  }
+  if (tag === "input") {
+    const type = (el.getAttribute("type") ?? "").toLowerCase();
+    if (type !== "checkbox" && type !== "radio") el.remove();
+    return;
+  }
+  if (tag === "style") {
+    if (!isSafeCss(el.textContent ?? "")) el.remove();
+  }
+}
+
 /** Options that adjust what a sanitized document gets. */
 export interface SanitizeOptions {
   /** Render `$…$` formulas even when the page asks for no math renderer.
@@ -185,38 +294,37 @@ export async function sanitizeHtml(
     tpl.remove();
   });
 
-  doc.querySelectorAll(DROP_TAGS).forEach((el) => el.remove());
+  cleanDom(doc);
 
-  doc.querySelectorAll("base").forEach((el) => el.remove());
-  doc.querySelectorAll("link").forEach((el) => {
-    const rel = (el.getAttribute("rel") ?? "").toLowerCase();
-    if (!rel.includes("stylesheet")) el.remove();
-  });
-  doc.querySelectorAll("meta").forEach((el) => {
-    const he = (el.getAttribute("http-equiv") ?? "").toLowerCase();
-    if (he === "refresh" || he === "content-security-policy") el.remove();
-  });
-
-  doc.querySelectorAll("*").forEach((el) => {
-    for (const attr of [...el.attributes]) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith("on")) {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      if ((name === "href" || name === "src" || name === "xlink:href") && isScriptUrl(attr.value)) {
-        el.removeAttribute(attr.name);
-      }
-    }
-  });
+  const nonce = randomNonce();
+  const csp = doc.createElement("meta");
+  csp.setAttribute("http-equiv", "Content-Security-Policy");
+  csp.setAttribute(
+    "content",
+    [
+      "default-src 'none'",
+      `script-src 'nonce-${nonce}'`,
+      "style-src 'unsafe-inline' http: https: data:",
+      "img-src http: https: data: blob:",
+      "media-src http: https: data: blob:",
+      "font-src http: https: data:",
+      "connect-src 'none'",
+      "frame-src 'none'",
+      "object-src 'none'",
+      "form-action 'none'",
+      "worker-src 'none'",
+    ].join("; "),
+  );
+  doc.head.prepend(csp);
 
   const base = doc.createElement("base");
   base.href = baseUrl;
-  doc.head.prepend(base);
+  doc.head.insertBefore(base, csp.nextSibling);
 
   const relay = doc.createElement("script");
+  relay.setAttribute("nonce", nonce);
   relay.textContent = RELAY_SRC;
-  doc.head.prepend(relay);
+  doc.head.insertBefore(relay, base.nextSibling);
 
   const style = doc.createElement("style");
   // Reader mode takes the page's own sheets out; the ones the reader

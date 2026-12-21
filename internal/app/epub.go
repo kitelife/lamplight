@@ -110,8 +110,8 @@ const epubBaseCSS = `
 `
 
 var (
-	cssURLPattern    = regexp.MustCompile(`url\(\s*(['"]?)([^'")]+)['"]?\s*\)`)
-	cssImportPattern = regexp.MustCompile(`@import\s+(['"])([^'"]+)['"]`)
+	cssURLPattern    = regexp.MustCompile(`(?i)url\(\s*(['"]?)([^'")]+)['"]?\s*\)`)
+	cssImportPattern = regexp.MustCompile(`(?i)@import\s+(['"])([^'"]+)['"]`)
 	xmlEncoding      = regexp.MustCompile(`(?i)<\?xml[^>]*encoding="([^"]+)"`)
 )
 
@@ -167,7 +167,7 @@ func (d *Docs) ReadEPUB(ctx context.Context, filePath string) (FetchedDoc, error
 	if err != nil {
 		return FetchedDoc{}, fmt.Errorf("读取 EPUB 页面失败: %w", err)
 	}
-	pageURL, err := d.local.register(dir, epubPageName)
+	pageURL, err := d.local.registerAll(dir, epubPageName)
 	if err != nil {
 		return FetchedDoc{}, err
 	}

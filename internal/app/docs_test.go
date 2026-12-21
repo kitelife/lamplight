@@ -216,3 +216,30 @@ func TestHtmlTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchReportsRenderFailureAndKeepsShell(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<html><head><title>App</title></head><body>
+			<nav>Home Products Pricing Docs Blog About Contact Sign in Get started</nav>
+			<div id="root"></div><script src="/bundle.js"></script></body></html>`)
+	}))
+	t.Cleanup(server.Close)
+
+	render := &fakeRenderer{err: errRenderNoContent}
+	docs := newDocs(nil)
+	docs.render = render
+	doc, err := docs.Fetch(context.Background(), server.URL+"/app")
+	if err != nil {
+		t.Fatalf("Fetch returned error %v, want the raw shell with RenderError", err)
+	}
+	if render.calls != 1 {
+		t.Fatalf("renderer calls = %d, want 1", render.calls)
+	}
+	if !strings.Contains(doc.HTML, `id="root"`) {
+		t.Fatalf("fallback HTML = %q, want the fetched shell", doc.HTML)
+	}
+	if doc.RenderError == "" || !strings.Contains(doc.RenderError, "原始内容") {
+		t.Fatalf("RenderError = %q, want an explanation", doc.RenderError)
+	}
+}

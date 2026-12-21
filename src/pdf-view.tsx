@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
@@ -130,7 +130,7 @@ function waitForPdfPage(pane: HTMLElement, num: number, timeout = 4000): Promise
 }
 
 /** The left pane of a PDF tab: pdf.js pages with a selectable text layer. */
-export function PdfView({
+export const PdfView = memo(function PdfView({
   tab,
   onAction,
   onDocumentAction,
@@ -610,7 +610,7 @@ export function PdfView({
       <DocToc entries={outline} onSelect={(entry) => void followDestination(entry.dest, entry.url)} />
     </div>
   );
-}
+});
 
 /** Render one page into a detached element so the pane only ever receives a
  *  finished page, never a half-painted canvas. `textCount` reports how many

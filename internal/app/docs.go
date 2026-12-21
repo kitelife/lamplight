@@ -43,6 +43,10 @@ type FetchedDoc struct {
 	// page the reader rendered from them can be reused while they are
 	// unchanged. "" for HTML.
 	SourceHash string `json:"sourceHash"`
+	// RenderError explains why a JavaScript-rendered page fell back to the
+	// fetched shell, so the reader can retry the render or open the page
+	// elsewhere instead of seeing an unexplained blank page.
+	RenderError string `json:"renderError,omitempty"`
 }
 
 // pageRenderer loads a page in an offscreen browser window. *Renderer is
@@ -306,7 +310,9 @@ func (d *Docs) fetch(ctx context.Context, rawURL string, fresh bool) (FetchedDoc
 	}
 
 	// The fetched page may be a shell that only its scripts fill. Rendering
-	// keeps the reader from showing a page of nothing but background.
+	// keeps the reader from showing a page of nothing but background; when
+	// it fails, the raw page travels back with the reason so the reader can
+	// retry or open it in a browser.
 	if d.render != nil && needsRender(body, contentType) {
 		rendered, err := d.render.Render(ctx, doc.URL)
 		if err == nil {
@@ -314,7 +320,11 @@ func (d *Docs) fetch(ctx context.Context, rawURL string, fresh bool) (FetchedDoc
 			d.rememberPage(u.String(), rendered)
 			return rendered, nil
 		}
+		if ctx.Err() != nil {
+			return FetchedDoc{}, ctx.Err()
+		}
 		log.Printf("lamplight: rendering %s: %v", doc.URL, err)
+		doc.RenderError = renderFailureMessage(err)
 	}
 	d.rememberPage(u.String(), doc)
 	return doc, nil

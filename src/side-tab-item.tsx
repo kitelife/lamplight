@@ -1,0 +1,193 @@
+import { useEffect, useRef, useState } from "react";
+import type { Tab } from "@/types";
+import styles from "./app.module.css";
+
+/** One tab in the column. A right-click opens a small menu that can collect
+ *  the document in the anthology or rename the tab; the new name lives in
+ *  the tab and the saved session, never in the document's own file. */
+export function SideTabItem({
+  tab,
+  active,
+  canFavorite,
+  favorited,
+  onSelect,
+  onClose,
+  onRename,
+  onEditTags,
+  onRemoveFavorite,
+}: {
+  tab: Tab;
+  active: boolean;
+  canFavorite: boolean;
+  favorited: boolean;
+  onSelect: (id: number) => void;
+  onClose: (id: number) => void;
+  onRename: (id: number, title: string) => void;
+  onEditTags: (id: number) => void;
+  onRemoveFavorite: (id: number) => void;
+}) {
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const cancelled = useRef(false);
+
+  useEffect(() => {
+    if (!editing) return;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, [editing]);
+
+  // Escape closes the menu wherever the focus is.
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menu]);
+
+  const startRename = () => {
+    cancelled.current = false;
+    setDraft(tab.title);
+    setEditing(true);
+  };
+
+  const commit = () => {
+    if (cancelled.current) return;
+    if (draft.trim()) onRename(tab.id, draft);
+    setEditing(false);
+  };
+
+  // Escape must not commit the draft on the blur that follows.
+  const cancel = () => {
+    cancelled.current = true;
+    setEditing(false);
+  };
+
+  return (
+    <div
+      data-kind={tab.kind}
+      data-format={tab.format === "epub" ? "epub" : undefined}
+      data-local={tab.kind === "html" && tab.url.startsWith("/") ? "true" : undefined}
+      className={styles.sideTab + (active ? " " + styles.sideTabActive : "")}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        // Only a document tab carries a name worth renaming.
+        if (tab.kind === "start") return;
+        onSelect(tab.id);
+        // Keep the menu inside the window, clear of any edge.
+        setMenu({
+          x: Math.max(8, Math.min(e.clientX, window.innerWidth - 168)),
+          y: Math.max(8, Math.min(e.clientY, window.innerHeight - 176)),
+        });
+      }}
+    >
+      {editing ? (
+        <input
+          ref={inputRef}
+          className={styles.sideTabRename}
+          aria-label="重命名标签页"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              cancel();
+            }
+          }}
+        />
+      ) : (
+        <button className={styles.sideTabButton} onClick={() => onSelect(tab.id)} title={tab.url || tab.title}>
+          <span className={styles.sideTabTitle}>{tab.loading ? "加载中…" : tab.title}</span>
+        </button>
+      )}
+      <button className={styles.sideTabClose} onClick={() => onClose(tab.id)} title="关闭标签页">
+        ×
+      </button>
+      {menu && (
+        <>
+          <div
+            className={styles.tabMenuBackdrop}
+            onClick={() => setMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setMenu(null);
+            }}
+          />
+          <div
+            className={styles.tabMenu}
+            role="menu"
+            style={{ left: menu.x, top: menu.y }}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {canFavorite && !favorited && (
+              <button
+                type="button"
+                role="menuitem"
+                data-lp-favorite-toggle=""
+                onClick={() => {
+                  setMenu(null);
+                  onEditTags(tab.id);
+                }}
+              >
+                收藏…
+              </button>
+            )}
+            {canFavorite && favorited && (
+              <button
+                type="button"
+                role="menuitem"
+                data-lp-favorite-edit=""
+                onClick={() => {
+                  setMenu(null);
+                  onEditTags(tab.id);
+                }}
+              >
+                编辑标签…
+              </button>
+            )}
+            {canFavorite && favorited && (
+              <button
+                type="button"
+                role="menuitem"
+                data-lp-favorite-toggle=""
+                onClick={() => {
+                  setMenu(null);
+                  onRemoveFavorite(tab.id);
+                }}
+              >
+                取消收藏
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenu(null);
+                startRename();
+              }}
+            >
+              重命名
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenu(null);
+                onClose(tab.id);
+              }}
+            >
+              关闭标签页
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

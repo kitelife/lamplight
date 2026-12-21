@@ -20,7 +20,7 @@ func TestLocalAssetsServesDirectory(t *testing.T) {
 	}
 
 	assets := newLocalAssets()
-	pageURL, err := assets.register(dir, "page.html")
+	pageURL, err := assets.registerScoped(dir, "page.html", map[string]bool{"page.html": true, "style.css": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,11 +56,11 @@ func TestLocalAssetsSeparatesDirectories(t *testing.T) {
 	}
 
 	assets := newLocalAssets()
-	aURL, err := assets.register(one, "a.html")
+	aURL, err := assets.registerScoped(one, "a.html", map[string]bool{"a.html": true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	bURL, err := assets.register(two, "b.html")
+	bURL, err := assets.registerScoped(two, "b.html", map[string]bool{"b.html": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,5 +172,141 @@ func TestLocalAssetsServesRegisteredFile(t *testing.T) {
 	other.Body.Close()
 	if other.StatusCode != http.StatusNotFound {
 		t.Fatalf("sibling request = HTTP %d, want 404", other.StatusCode)
+	}
+}
+
+func TestLocalPageOnlyServesReferencedAssets(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"page.html":        `<link rel="stylesheet" href="style.css"><img src="images/logo.png"><p>hello</p>`,
+		"style.css":        `@font-face { src: url("fonts/face.woff2"); } body { background: url(images/bg.png); }`,
+		"images/logo.png":  "logo",
+		"images/bg.png":    "bg",
+		"fonts/face.woff2": "font",
+		"secret.txt":       "do not leak",
+		".env":             "TOKEN=secret",
+	}
+	for name, body := range files {
+		full := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A symlink inside the directory must not make an outside file reachable.
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	page := filepath.Join(dir, "page.html")
+	docs := &Docs{local: newLocalAssets(), render: &Renderer{}}
+	doc, err := docs.ReadHTML(context.Background(), page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := strings.TrimSuffix(doc.URL, "page.html")
+	for _, name := range []string{"style.css", "images/logo.png", "images/bg.png", "fonts/face.woff2"} {
+		if got := getBody(t, base+name); got == "" {
+			t.Fatalf("referenced asset %s is empty", name)
+		}
+	}
+	for _, name := range []string{"secret.txt", ".env", "link.txt", "../outside.txt"} {
+		resp, err := http.Get(base + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s = HTTP %d, want 404", name, resp.StatusCode)
+		}
+	}
+}
+
+func TestLocalAssetsAllRefusesSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "page.html"), []byte("<h1>ok</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "leak.txt")); err != nil {
+		t.Fatal(err)
+	}
+	assets := newLocalAssets()
+	pageURL, err := assets.registerAll(root, "page.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := getBody(t, pageURL); got != "<h1>ok</h1>" {
+		t.Fatalf("page = %q", got)
+	}
+	resp, err := http.Get(strings.TrimSuffix(pageURL, "page.html") + "leak.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("symlink escape = HTTP %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestMarkdownOnlyServesReferencedImages(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "note.md"), []byte("![pic](pic.png)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pic.png", "secret.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("file-"+name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	docs := &Docs{local: newLocalAssets(), cacheDir: t.TempDir()}
+	doc, err := docs.ReadMarkdown(context.Background(), filepath.Join(dir, "note.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := strings.TrimSuffix(doc.URL, "note.md")
+	if got := getBody(t, base+"pic.png"); got != "file-pic.png" {
+		t.Fatalf("pic = %q", got)
+	}
+	resp, err := http.Get(base + "secret.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unreferenced file = HTTP %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestReadHTMLReportsRenderFailure(t *testing.T) {
+	dir := t.TempDir()
+	page := filepath.Join(dir, "app.html")
+	shell := `<html><head><title>App</title></head><body>
+		<nav>Home Products Pricing Docs Blog About Contact Sign in Get started</nav>
+		<div id="root"></div><script src="app.js"></script></body></html>`
+	if err := os.WriteFile(page, []byte(shell), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.js"), []byte("console.log('app')"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	docs := &Docs{local: newLocalAssets(), render: &fakeRenderer{err: errRenderNoContent}}
+	doc, err := docs.ReadHTML(context.Background(), page)
+	if err != nil {
+		t.Fatalf("ReadHTML returned error %v, want the raw shell with RenderError", err)
+	}
+	if doc.RenderError == "" || !strings.Contains(doc.RenderError, "原始内容") {
+		t.Fatalf("RenderError = %q, want an explanation", doc.RenderError)
+	}
+	if !strings.Contains(doc.HTML, `id="root"`) {
+		t.Fatalf("fallback HTML = %q, want the fetched shell", doc.HTML)
 	}
 }
