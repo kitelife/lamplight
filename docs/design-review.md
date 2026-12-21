@@ -139,7 +139,7 @@ EPUB 解压有目录数和字节数上限；前端将 html-view / results-panel 
 - [x] **Markdown 缓存版本自动化**：`scripts/render-version.mjs` 计算渲染
   管线源码哈希并与 `scripts/render-version.json` 记录的版本/哈希比对，
   `typecheck` 与 `build:web` 自动执行检查；管线变化未 bump
-  `RENDER_VERSION`（已 bump 至 15）时 `--write` 也会拒绝并提示。
+  `RENDER_VERSION`（已 bump 至 16）时 `--write` 也会拒绝并提示。
 
 ### P2-1 UI、可访问性与双端工具栏
 

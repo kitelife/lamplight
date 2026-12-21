@@ -56,7 +56,7 @@ const KEEP_TAGS = new Set([
   "br", "caption", "cite", "code", "col", "colgroup", "data", "dd", "del", "input",
   "details", "dfn", "div", "dl", "dt", "em", "figcaption", "figure", "footer",
   "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "i", "img",
-  "ins", "kbd", "label", "mark", "menu", "nav", "ol", "p", "picture", "pre",
+  "ins", "kbd", "label", "li", "mark", "menu", "nav", "ol", "p", "picture", "pre",
   "q", "rp", "rt", "ruby", "s", "samp", "section", "small", "source", "span",
   "strike", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot",
   "th", "thead", "time", "tr", "track", "u", "ul", "var", "video", "wbr",
