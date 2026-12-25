@@ -57,6 +57,9 @@ const KEEP_TAGS = new Set([
   "details", "dfn", "div", "dl", "dt", "em", "figcaption", "figure", "footer",
   "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "i", "img",
   "ins", "kbd", "label", "li", "mark", "menu", "nav", "ol", "p", "picture", "pre",
+  // <main> is often a page's own scroll container; unwrapping it drops the
+  // height and overflow that let the page scroll.
+  "main",
   "q", "rp", "rt", "ruby", "s", "samp", "section", "small", "source", "span",
   "strike", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot",
   "th", "thead", "time", "tr", "track", "u", "ul", "var", "video", "wbr",

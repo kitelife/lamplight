@@ -58,6 +58,14 @@
               const url = args[0];
               return { url, html: ARTICLE, title: "Harness Article" };
             }
+            case "Docs.FetchWithProgress": {
+              const url = args[0];
+              const ch = args.find((a) => a && typeof a === "object" && "onmessage" in a);
+              if (ch && ch.onmessage) ch.onmessage("fetch");
+              return { url, html: ARTICLE, title: "Harness Article" };
+            }
+            case "Docs.ReadHTMLWithProgress":
+              return { url: "http://127.0.0.1:1/harness.html", html: ARTICLE, title: "Harness Article" };
             case "LLM.Translate":
             case "LLM.Ask": {
               const ch = args.find((a) => a && typeof a === "object" && "onmessage" in a);

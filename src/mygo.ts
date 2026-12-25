@@ -209,6 +209,16 @@ export const Docs = {
     return call("Docs.FetchFresh", rawURL);
   },
   /**
+   * FetchWithProgress is Fetch with progress reports on out: "fetch" while the
+   * page is requested and "render" while a script-built page is loaded in the
+   * hidden window. fresh bypasses the recent-page cache like FetchFresh. The
+   * reader paints these stages in its thin loading bar, so a slow render is
+   * not mistaken for a stalled request.
+   */
+  fetchWithProgress(rawURL: string, fresh: boolean, out: Channel<string>): Promise<FetchedDoc> {
+    return call("Docs.FetchWithProgress", rawURL, fresh, out);
+  },
+  /**
    * GetCachedMarkdown returns the page cached for address when it was rendered
    * from the same source and rendering version; "" when there is no such page.
    */
@@ -243,6 +253,14 @@ export const Docs = {
    */
   readHTML(path: string): Promise<FetchedDoc> {
     return call("Docs.ReadHTML", path);
+  },
+  /**
+   * ReadHTMLWithProgress is ReadHTML with progress reports on out: "fetch"
+   * while the file is read and "render" while a script-built page runs in the
+   * hidden window. The reader paints them in its thin loading bar.
+   */
+  readHTMLWithProgress(path: string, out: Channel<string>): Promise<FetchedDoc> {
+    return call("Docs.ReadHTMLWithProgress", path, out);
   },
   /**
    * ReadMarkdown opens a local Markdown file for reading. Its directory is

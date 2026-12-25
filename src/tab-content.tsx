@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useMemo, useState } from "react";
 import { ArrowUp } from "lucide-react";
 import { HtmlView } from "@/html-view";
+import { LoadProgress } from "@/load-progress";
 import { ResultsPanel } from "@/results-panel";
 import { StartView } from "@/start-view";
 import { ZoomControl, Divider } from "@/doc-controls";
@@ -107,6 +108,11 @@ export const TabContent = memo(function TabContent(props: TabContentProps) {
     [props.onFocusResult, tab.id],
   );
   const onReload = useCallback(() => props.onReload(tab.id), [props.onReload, tab.id]);
+  /** The pane finished mounting the document: fill and retire the bar. */
+  const onRenderSettled = useCallback(
+    () => props.onPatch(tab.id, { loadStage: "done" }),
+    [props.onPatch, tab.id],
+  );
   const onOpenRecent = useCallback(
     (doc: RecentDoc) => props.onOpenRecent(tab.id, doc),
     [props.onOpenRecent, tab.id],
@@ -156,6 +162,7 @@ export const TabContent = memo(function TabContent(props: TabContentProps) {
         ) : (
           <div className={styles.mainRow}>
             <div className={styles.docArea}>
+              <LoadProgress stage={tab.loadStage} />
               {tab.dormant ? (
                 <div className={styles.docLoading}>正在恢复标签页…</div>
               ) : tab.kind === "html" ? (
@@ -185,6 +192,7 @@ export const TabContent = memo(function TabContent(props: TabContentProps) {
                   toTop={toTop}
                   onReload={onReload}
                   onOpenLocation={props.onOpenLocation}
+                  onRenderSettled={onRenderSettled}
                 />
               ) : tab.pdf ? (
                 <Suspense fallback={<div className={styles.docLoading}>正在加载 PDF 组件…</div>}>
@@ -203,6 +211,7 @@ export const TabContent = memo(function TabContent(props: TabContentProps) {
                     toTop={toTop}
                     onOpenExternal={openExternal}
                     onReload={onReload}
+                    onRenderSettled={onRenderSettled}
                   />
                 </Suspense>
               ) : tab.loadError ? (
