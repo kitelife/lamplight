@@ -286,6 +286,38 @@ func TestMarkdownOnlyServesReferencedImages(t *testing.T) {
 	}
 }
 
+func TestReadHTMLReportsProgressStages(t *testing.T) {
+	dir := t.TempDir()
+	page := filepath.Join(dir, "app.html")
+	shell := `<html><head><title>App</title></head><body>
+		<nav>Home Products Pricing Docs Blog About Contact Sign in Get started</nav>
+		<div id="root"></div><script src="app.js"></script></body></html>`
+	if err := os.WriteFile(page, []byte(shell), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.js"), []byte("console.log('app')"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	docs := &Docs{
+		local:  newLocalAssets(),
+		render: &fakeRenderer{results: []FetchedDoc{{HTML: "<p>Built</p>", Format: formatHTML, Title: "Built"}}},
+	}
+
+	var stages []string
+	doc, err := docs.readHTML(context.Background(), page, func(stage string) {
+		stages = append(stages, stage)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Title != "Built" {
+		t.Fatalf("title = %q, want the rendered page", doc.Title)
+	}
+	if got := strings.Join(stages, ","); got != "fetch,render" {
+		t.Fatalf("progress stages = %q, want fetch,render", got)
+	}
+}
+
 func TestReadHTMLReportsRenderFailure(t *testing.T) {
 	dir := t.TempDir()
 	page := filepath.Join(dir, "app.html")

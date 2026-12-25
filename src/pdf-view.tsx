@@ -54,6 +54,9 @@ interface Props {
   onOpenExternal: (url: string) => void;
   /** Retry loading the document after a failed read or decode. */
   onReload: () => void;
+  /** Report that the PDF finished opening, or failed to open: the load
+   *  progress bar fills and retires on this signal. */
+  onRenderSettled: () => void;
 }
 
 type PdfOutlineNode = Awaited<ReturnType<PDFDocumentProxy["getOutline"]>>[number];
@@ -145,6 +148,7 @@ export const PdfView = memo(function PdfView({
   toTop,
   onOpenExternal,
   onReload,
+  onRenderSettled,
 }: Props) {
   const paneRef = useRef<HTMLDivElement>(null);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
@@ -163,6 +167,8 @@ export const PdfView = memo(function PdfView({
   onZoomRef.current = onZoom;
   const onScrolledDownRef = useRef(onScrolledDown);
   onScrolledDownRef.current = onScrolledDown;
+  const onRenderSettledRef = useRef(onRenderSettled);
+  onRenderSettledRef.current = onRenderSettled;
   /** Reading position as a fraction of the pane, kept across re-renders. */
   const scrollRatio = useRef(0);
   /** "unknown" until a page renders; "none" when no text layer at all. */
@@ -220,8 +226,16 @@ export const PdfView = memo(function PdfView({
     });
     let alive = true;
     task.promise.then(
-      (doc) => alive && setPdf(doc),
-      (err) => alive && setError(String((err as Error)?.message ?? err)),
+      (doc) => {
+        if (!alive) return;
+        setPdf(doc);
+        onRenderSettledRef.current();
+      },
+      (err) => {
+        if (!alive) return;
+        setError(String((err as Error)?.message ?? err));
+        onRenderSettledRef.current();
+      },
     );
     return () => {
       alive = false;

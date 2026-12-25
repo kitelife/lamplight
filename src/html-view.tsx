@@ -121,6 +121,9 @@ interface Props {
   onReload: () => void;
   /** Open the document's address outside the app. */
   onOpenLocation: (address: string) => void;
+  /** Report that the frame finished mounting, or gave up trying: the load
+   *  progress bar fills and retires on this signal. */
+  onRenderSettled: () => void;
 }
 
 /** One event the relay script inside a sanitized page sends up. */
@@ -181,6 +184,7 @@ export const HtmlView = memo(function HtmlView({
   toTop,
   onReload,
   onOpenLocation,
+  onRenderSettled,
 }: Props) {
   const paneRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -208,6 +212,8 @@ export const HtmlView = memo(function HtmlView({
   const gestureBase = useRef(1);
   const onScrolledDownRef = useRef(onScrolledDown);
   onScrolledDownRef.current = onScrolledDown;
+  const onRenderSettledRef = useRef(onRenderSettled);
+  onRenderSettledRef.current = onRenderSettled;
 
   const checkSelection = useCallback(() => {
     const pane = paneRef.current;
@@ -276,7 +282,10 @@ export const HtmlView = memo(function HtmlView({
     setDocReady(null);
     setBodyEmpty(false);
     onScrolledDownRef.current(false);
-    if (!tab.html) return;
+    // While a new document loads the frame is gone (the skeleton stands in
+    // for it); wait for loading to end so the fresh frame gets wired, even
+    // when the reloaded document is byte-identical to the old one.
+    if (!tab.html || tab.loading) return;
 
     let stopped = false;
     let timer = 0;
@@ -373,6 +382,7 @@ export const HtmlView = memo(function HtmlView({
       frameHandlers.set(iframe, onFrameEvent);
       wired = iframe;
       setDocReady(true);
+      onRenderSettledRef.current();
       // Tell tests (and the dump in e2e_test.go) the frame is wired.
       iframe.dataset.lpReady = "1";
       diag("attach", { mode: "sandbox" });
@@ -403,6 +413,7 @@ export const HtmlView = memo(function HtmlView({
       }
       console.warn("[lamplight] iframe document not accessible");
       setDocReady(false);
+      onRenderSettledRef.current();
     };
     poll(0);
 
@@ -416,7 +427,7 @@ export const HtmlView = memo(function HtmlView({
         delete wired.dataset.lpReady;
       }
     };
-  }, [tab.html, checkSelection, reportScroll]);
+  }, [tab.html, tab.loading, checkSelection, reportScroll]);
 
   // Scale the sanitized page with CSS zoom, which keeps the frame's own
   // viewport (and therefore selection coordinates) intact. It rides on the

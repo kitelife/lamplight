@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookMarked, History, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { isMyGo, onFileDrop } from "mygo-runtime";
+import { Channel, isMyGo, onFileDrop } from "mygo-runtime";
 import { Docs, Settings, Shell, events, type Config } from "@/mygo";
 import {
   mockConfig,
@@ -67,7 +67,7 @@ import {
 } from "@/commands";
 import { applyTheme, normalizeTheme, type Appearance } from "@/theme";
 import { applyMarkStyle } from "@/mark-style";
-import type { DocImage, ResultItem, ResultTurn, Tab } from "@/types";
+import type { DocImage, LoadStage, ResultItem, ResultTurn, Tab } from "@/types";
 import styles from "./app.module.css";
 // The usage guide is the same file the repository documents in, bundled as
 // text so it stays in step with the app.
@@ -106,11 +106,31 @@ type FetchedDocResult = {
   renderError?: string;
 };
 
-const docsFetch = (url: string): Promise<FetchedDocResult> =>
-  inApp ? Docs.fetch(url) : mockFetch(url);
+/** The Go-side stages arrive on a channel while the call is still pending:
+ *  "render" means a script-built page is running in the hidden window, which
+ *  the reader shows as the "prepare" stage between fetching and cleaning. */
+function reportFetchStage(stage: string, report: (stage: LoadStage) => void): void {
+  report(stage === "render" ? "prepare" : "fetch");
+}
 
-const docsFetchFresh = (url: string): Promise<FetchedDocResult> =>
-  inApp ? Docs.fetchFresh(url) : mockFetch(url);
+const docsFetchWithProgress = (
+  url: string,
+  fresh: boolean,
+  report: (stage: LoadStage) => void,
+): Promise<FetchedDocResult> => {
+  if (!inApp) return mockFetch(url);
+  const out = new Channel<string>((stage) => reportFetchStage(stage, report));
+  return Docs.fetchWithProgress(url, fresh, out);
+};
+
+const docsReadHTMLWithProgress = (
+  path: string,
+  report: (stage: LoadStage) => void,
+): Promise<FetchedDocResult> => {
+  if (!inApp) return mockReadHTML(path);
+  const out = new Channel<string>((stage) => reportFetchStage(stage, report));
+  return Docs.readHTMLWithProgress(path, out);
+};
 
 const docsOpenDocument = (): Promise<string> =>
   inApp ? Docs.openDocument() : mockOpenDocument();
@@ -120,9 +140,6 @@ const docsReadPDF = (path: string): Promise<string> =>
 
 const docsReadEPUB = (path: string): Promise<FetchedDocResult> =>
   inApp ? Docs.readEPUB(path) : mockReadEPUB(path);
-
-const docsReadHTML = (path: string): Promise<FetchedDocResult> =>
-  inApp ? Docs.readHTML(path) : mockReadHTML(path);
 
 const docsReadMarkdown = (path: string): Promise<FetchedDocResult> =>
   inApp ? Docs.readMarkdown(path) : mockReadMarkdown(path);
@@ -332,24 +349,27 @@ export default function App() {
   const loadLocalHtml = useCallback(
     async (tabId: number, path: string, keepLock = false) => {
       if (!keepLock) unlockTitle(tabId);
-      patchTab(tabId, { kind: "html", format: undefined, reader: false, loading: true, loadError: "", renderError: "" });
+      patchTab(tabId, { kind: "html", format: undefined, reader: false, loading: true, loadStage: "fetch", loadError: "", renderError: "" });
       patchTitle(tabId, baseName(path));
       try {
-        const doc = await docsReadHTML(path);
+        const doc = await docsReadHTMLWithProgress(path, (stage) => patchTab(tabId, { loadStage: stage }));
+        patchTab(tabId, { loadStage: "clean" });
+        const html = await sanitizeHtml(doc.html, doc.url);
         patchTab(tabId, {
           kind: "html",
           format: undefined,
-          html: await sanitizeHtml(doc.html, doc.url),
+          html,
           htmlBase: doc.url,
           url: path,
           loading: false,
+          loadStage: "render",
           loadError: "",
           renderError: doc.renderError ?? "",
           pdf: undefined,
         });
         patchTitle(tabId, doc.title || baseName(path));
       } catch (err) {
-        patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
+        patchTab(tabId, { loading: false, loadStage: undefined, loadError: (err as Error).message ?? String(err) });
       }
     },
     [patchTab, patchTitle, unlockTitle],
@@ -367,14 +387,16 @@ export default function App() {
           htmlBase: doc.url,
           url: address,
           loading: false,
+          loadStage: "render",
           loadError: "",
           renderError: "",
           pdf: undefined,
         });
         patchTitle(tabId, markdownName(address) || fallbackTitle);
       };
+      patchTab(tabId, { loadStage: "clean" });
       renderMarkdownDocCached(address, doc.html, doc.sourceHash ?? "", doc.url).then(show, (err: Error) =>
-        patchTab(tabId, { loading: false, loadError: err.message ?? String(err) }),
+        patchTab(tabId, { loading: false, loadStage: undefined, loadError: err.message ?? String(err) }),
       );
     },
     [patchTab, patchTitle],
@@ -390,6 +412,7 @@ export default function App() {
         format: "markdown",
         reader: false,
         loading: true,
+        loadStage: "fetch",
         loadError: "",
         renderError: "",
       });
@@ -398,7 +421,7 @@ export default function App() {
         const doc = await docsReadMarkdown(path);
         showMarkdown(tabId, doc, path, baseName(path));
       } catch (err) {
-        patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
+        patchTab(tabId, { loading: false, loadStage: undefined, loadError: (err as Error).message ?? String(err) });
       }
     },
     [patchTab, patchTitle, showMarkdown, unlockTitle],
@@ -416,14 +439,15 @@ export default function App() {
         url: GUIDE_URL,
         reader: false,
         loading: true,
+        loadStage: "clean",
         loadError: "",
         html: "",
         pdf: undefined,
       });
       patchTitle(tabId, GUIDE_TITLE);
       renderMarkdownDocCached(GUIDE_URL, usageGuide, "", GUIDE_URL).then(
-        (html) => patchTab(tabId, { html, htmlBase: GUIDE_URL, loading: false, loadError: "" }),
-        (err: Error) => patchTab(tabId, { loading: false, loadError: err.message ?? String(err) }),
+        (html) => patchTab(tabId, { html, htmlBase: GUIDE_URL, loading: false, loadStage: "render", loadError: "" }),
+        (err: Error) => patchTab(tabId, { loading: false, loadStage: undefined, loadError: err.message ?? String(err) }),
       );
     },
     [patchTab, patchTitle, unlockTitle],
@@ -459,6 +483,7 @@ export default function App() {
         format: "epub",
         reader: false,
         loading: true,
+        loadStage: "fetch",
         loadError: "",
         renderError: "",
         html: "",
@@ -468,19 +493,22 @@ export default function App() {
       patchTitle(tabId, baseName(path).replace(/\.epub$/i, ""));
       try {
         const doc = await docsReadEPUB(path);
+        patchTab(tabId, { loadStage: "clean" });
+        const html = await sanitizeHtml(doc.html, doc.url);
         patchTab(tabId, {
           kind: "html",
           format: "epub",
-          html: await sanitizeHtml(doc.html, doc.url),
+          html,
           htmlBase: doc.url,
           url: path,
           loading: false,
+          loadStage: "render",
           loadError: "",
           pdf: undefined,
         });
         patchTitle(tabId, doc.title || baseName(path));
       } catch (err) {
-        patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
+        patchTab(tabId, { loading: false, loadStage: undefined, loadError: (err as Error).message ?? String(err) });
       }
     },
     [patchTab, patchTitle, unlockTitle],
@@ -490,7 +518,7 @@ export default function App() {
   const loadPdf = useCallback(
     async (tabId: number, path: string, keepLock = false) => {
       if (!keepLock) unlockTitle(tabId);
-      patchTab(tabId, { kind: "pdf", reader: false, loading: true, loadError: "" });
+      patchTab(tabId, { kind: "pdf", reader: false, loading: true, loadStage: "fetch", loadError: "", pdf: undefined });
       patchTitle(tabId, baseName(path));
       try {
         const pdfUrl = await docsReadPDF(path);
@@ -499,10 +527,11 @@ export default function App() {
           pdf: { path, name: baseName(path), url: pdfUrl },
           url: path,
           loading: false,
+          loadStage: "render",
         });
         patchTitle(tabId, baseName(path));
       } catch (err) {
-        patchTab(tabId, { loading: false, loadError: (err as Error).message ?? String(err) });
+        patchTab(tabId, { loading: false, loadStage: undefined, loadError: (err as Error).message ?? String(err) });
       }
     },
     [patchTab, patchTitle, unlockTitle],
@@ -554,32 +583,36 @@ export default function App() {
         reader: false,
         url,
         loading: true,
+        loadStage: "fetch",
         loadError: "",
         renderError: "",
         html: "",
         pdf: undefined,
       });
       patchTitle(tabId, url);
-      (fresh ? docsFetchFresh : docsFetch)(url)
+      docsFetchWithProgress(url, fresh, (stage) => patchTab(tabId, { loadStage: stage }))
         .then(async (doc) => {
           const address = doc.localPath || doc.url;
           if (doc.format === "markdown") {
             showMarkdown(tabId, doc, address, safeHost(address));
             return;
           }
+          patchTab(tabId, { loadStage: "clean" });
+          const html = await sanitizeHtml(doc.html, doc.url);
           patchTab(tabId, {
             format: undefined,
-            html: await sanitizeHtml(doc.html, doc.url),
+            html,
             htmlBase: doc.url,
             url: address,
             loading: false,
+            loadStage: "render",
             loadError: "",
             renderError: doc.renderError ?? "",
           });
           patchTitle(tabId, doc.title || safeHost(address));
         })
         .catch((err: Error) =>
-          patchTab(tabId, { loading: false, loadError: err.message ?? String(err) }),
+          patchTab(tabId, { loading: false, loadStage: undefined, loadError: err.message ?? String(err) }),
         );
     },
     [patchTab, patchTitle, loadGuide, loadLocalPath, showMarkdown, unlockTitle],
@@ -706,6 +739,7 @@ export default function App() {
         splitWidth: doc.splitWidth,
         zoom: doc.zoom,
         loading: true,
+        loadStage: "fetch",
         loadError: "",
         renderError: "",
         html: "",

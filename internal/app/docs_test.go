@@ -217,6 +217,39 @@ func TestHtmlTitle(t *testing.T) {
 	}
 }
 
+func TestFetchReportsProgressStages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<html><head><title>App</title></head><body>
+			<nav>Home Products Pricing Docs Blog About Contact Sign in Get started</nav>
+			<div id="root"></div><script src="/bundle.js"></script></body></html>`)
+	}))
+	t.Cleanup(server.Close)
+
+	render := &fakeRenderer{results: []FetchedDoc{{
+		URL:    server.URL + "/app",
+		HTML:   "<html><head><title>Built</title></head><body><p>Built by script</p></body></html>",
+		Format: formatHTML,
+		Title:  "Built",
+	}}}
+	docs := newDocs(nil)
+	docs.render = render
+
+	var stages []string
+	doc, err := docs.fetch(context.Background(), server.URL+"/app", false, func(stage string) {
+		stages = append(stages, stage)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Title != "Built" {
+		t.Fatalf("title = %q, want the rendered page", doc.Title)
+	}
+	if got := strings.Join(stages, ","); got != "fetch,render" {
+		t.Fatalf("progress stages = %q, want fetch,render", got)
+	}
+}
+
 func TestFetchReportsRenderFailureAndKeepsShell(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

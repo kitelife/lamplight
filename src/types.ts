@@ -60,6 +60,13 @@ export interface ResultItem {
   scope?: "selection" | "document";
 }
 
+/** A document load's stage, for the thin progress bar at the top of the
+ *  reading pane: fetching the source, letting a script-built page render in
+ *  a hidden window, cleaning or converting the document, rendering it in
+ *  the reader, and finishing. "done" lingers briefly so the bar can fill
+ *  and fade, then renders nothing. */
+export type LoadStage = "fetch" | "prepare" | "clean" | "render" | "done";
+
 /** A PDF opened in a tab. */
 export interface PdfDoc {
   path: string;
@@ -84,6 +91,8 @@ export interface Tab {
   /** HTML tabs: the address shown in the address bar. */
   url: string;
   loading: boolean;
+  /** The stage the top loading bar shows; undefined while nothing loads. */
+  loadStage?: LoadStage;
   loadError: string;
   /** Why a script-rendered page fell back to its fetched shell; "" when none. */
   renderError: string;

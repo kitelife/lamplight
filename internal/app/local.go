@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"golang.org/x/net/html"
 )
 
@@ -599,6 +600,21 @@ func readSmallFile(path string, max int64) ([]byte, error) {
 // its scripts build is rendered in a hidden window first, like a remote page
 // (see Renderer).
 func (d *Docs) ReadHTML(ctx context.Context, path string) (FetchedDoc, error) {
+	return d.readHTML(ctx, path, nil)
+}
+
+// ReadHTMLWithProgress is ReadHTML with progress reports on out: "fetch"
+// while the file is read and "render" while a script-built page runs in the
+// hidden window. The reader paints them in its thin loading bar.
+func (d *Docs) ReadHTMLWithProgress(ctx context.Context, path string, out *mygo.Channel[string]) (FetchedDoc, error) {
+	var report func(string)
+	if out != nil {
+		report = func(stage string) { _ = out.Send(stage) }
+	}
+	return d.readHTML(ctx, path, report)
+}
+
+func (d *Docs) readHTML(ctx context.Context, path string, report func(string)) (FetchedDoc, error) {
 	if !filepath.IsAbs(path) {
 		return FetchedDoc{}, errors.New("非法路径")
 	}
@@ -607,6 +623,7 @@ func (d *Docs) ReadHTML(ctx context.Context, path string) (FetchedDoc, error) {
 	default:
 		return FetchedDoc{}, errors.New("仅支持 HTML 文件")
 	}
+	reportProgress(report, progressFetch)
 	body, err := readFileLimited(path, fetchLimit)
 	if err != nil {
 		return FetchedDoc{}, fmt.Errorf("读取 HTML 失败: %w", err)
@@ -625,6 +642,7 @@ func (d *Docs) ReadHTML(ctx context.Context, path string) (FetchedDoc, error) {
 		LocalPath: path,
 	}
 	if d.render != nil && needsRender(body, "text/html") {
+		reportProgress(report, progressRender)
 		rendered, err := d.render.Render(ctx, pageURL)
 		if err == nil {
 			rendered.LocalPath = path

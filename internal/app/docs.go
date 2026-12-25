@@ -25,6 +25,25 @@ const (
 	formatMarkdown = "markdown"
 )
 
+// The stages a document load reports to the page's progress bar: a source
+// being requested or read, then a script-built page running in an offscreen
+// window. The page adds the cleaning and display stages itself, since those
+// happen after the document reaches it.
+const (
+	progressFetch  = "fetch"
+	progressRender = "render"
+)
+
+// reportProgress tells the page's progress channel which stage a load
+// reached. A nil report (the plain Fetch/ReadHTML callers) is ignored, and a
+// closed channel must not fail the load: the reader may have moved on while
+// the page finished.
+func reportProgress(report func(string), stage string) {
+	if report != nil {
+		report(stage)
+	}
+}
+
 // FetchedDoc is a document fetched from the web.
 type FetchedDoc struct {
 	// URL is the final URL after redirects.
@@ -206,17 +225,30 @@ const fetchLimit = 32 << 20 // 32 MiB
 // that JavaScript builds is rendered in a hidden window first (see
 // Renderer), so the reader gets its content rather than an empty shell.
 func (d *Docs) Fetch(ctx context.Context, rawURL string) (FetchedDoc, error) {
-	return d.fetch(ctx, rawURL, false)
+	return d.fetch(ctx, rawURL, false, nil)
 }
 
 // FetchFresh downloads the page at rawURL again, bypassing the recent-page
 // cache that Fetch keeps. Reloading a page asks for this so a short network
 // failure can be retried and a loaded page can be refreshed.
 func (d *Docs) FetchFresh(ctx context.Context, rawURL string) (FetchedDoc, error) {
-	return d.fetch(ctx, rawURL, true)
+	return d.fetch(ctx, rawURL, true, nil)
 }
 
-func (d *Docs) fetch(ctx context.Context, rawURL string, fresh bool) (FetchedDoc, error) {
+// FetchWithProgress is Fetch with progress reports on out: "fetch" while the
+// page is requested and "render" while a script-built page is loaded in the
+// hidden window. fresh bypasses the recent-page cache like FetchFresh. The
+// reader paints these stages in its thin loading bar, so a slow render is
+// not mistaken for a stalled request.
+func (d *Docs) FetchWithProgress(ctx context.Context, rawURL string, fresh bool, out *mygo.Channel[string]) (FetchedDoc, error) {
+	var report func(string)
+	if out != nil {
+		report = func(stage string) { _ = out.Send(stage) }
+	}
+	return d.fetch(ctx, rawURL, fresh, report)
+}
+
+func (d *Docs) fetch(ctx context.Context, rawURL string, fresh bool, report func(string)) (FetchedDoc, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return FetchedDoc{}, errors.New("请输入合法的 http(s) URL")
@@ -227,6 +259,7 @@ func (d *Docs) fetch(ctx context.Context, rawURL string, fresh bool) (FetchedDoc
 	} else if doc, ok := d.cachedPage(u.String()); ok {
 		return doc, nil
 	}
+	reportProgress(report, progressFetch)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -252,6 +285,7 @@ func (d *Docs) fetch(ctx context.Context, rawURL string, fresh bool) (FetchedDoc
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusServiceUnavailable {
 			challengeBody, _ := io.ReadAll(io.LimitReader(resp.Body, fetchLimit))
 			if isCloudflareChallenge(resp.StatusCode, resp.Header, challengeBody) {
+				reportProgress(report, progressRender)
 				doc, err := d.renderCloudflare(ctx, resp.Request.URL.String())
 				if err == nil {
 					d.rememberPage(u.String(), doc)
@@ -314,6 +348,7 @@ func (d *Docs) fetch(ctx context.Context, rawURL string, fresh bool) (FetchedDoc
 	// it fails, the raw page travels back with the reason so the reader can
 	// retry or open it in a browser.
 	if d.render != nil && needsRender(body, contentType) {
+		reportProgress(report, progressRender)
 		rendered, err := d.render.Render(ctx, doc.URL)
 		if err == nil {
 			rendered.LocalPath = doc.LocalPath

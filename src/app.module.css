@@ -352,6 +352,42 @@
   display: flex;
 }
 
+/* Thin loading bar at the top of the reading pane. It overlays the document
+   so showing or hiding it never shifts the page. */
+
+.loadProgress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 30;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 1;
+  transition: opacity 200ms var(--ease-standard);
+}
+
+.loadProgressLeaving {
+  opacity: 0;
+}
+
+.loadProgressBar {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  border-radius: 0 1px 1px 0;
+  transition: width 160ms linear;
+  will-change: width;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loadProgress,
+  .loadProgressBar {
+    transition: none;
+  }
+}
+
 .docPane {
   flex: 1;
   min-width: 0;
