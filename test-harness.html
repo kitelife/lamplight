@@ -81,10 +81,15 @@
           }
         }
 
+        async function callWith(method, args) {
+          return call(method, ...args);
+        }
+
         const off = () => () => {};
         Object.defineProperty(window, "mygo", {
           value: {
             call,
+            callWith,
             channel: makeChannel,
             on: off,
             once: off,

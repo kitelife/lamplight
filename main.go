@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"lamplight/internal/app"
@@ -90,9 +91,9 @@ func toolbarIcon(shapes string) *ui.SVG {
 
 // iconButton is a compact native button showing only icon, with label and
 // tooltip for people and assistive technology that need the words.
-func iconButton(c *ui.Context, icon *ui.SVG, label string, tip string) ui.Element {
-	button := ui.ButtonBase(c).Label(label).Padding(5).Radius(c.Theme().Radius).Children(func() {
-		ui.Icon(c, icon).FontSize(16)
+func iconButton(icon *ui.SVG, label string, tip string) ui.Element {
+	button := ui.ButtonBase().Label(label).Style(style.Padding(5), style.Radius(6)).Children(func() {
+		ui.Icon(icon).Style(style.FontSize(16))
 	})
 	button.Tooltip(tip)
 	return button
@@ -115,115 +116,152 @@ func fieldButtonsRoom(t *ui.Theme, n int) float32 {
 // title bar is native UI: the traffic lights (or the window controls) sit
 // over it, and its field and buttons drive the page through events.
 type nativeShell struct {
-	web     *mygo.WebView
-	address string
-	// documentOpen is whether the active tab holds a document, as the page
-	// last reported: the address field then shows its address and takes no
-	// typing, and offers to open it with the system's own application.
-	documentOpen bool
-	// readerAvailable is whether the active tab is an HTML page reader mode
-	// can lay out; readerActive is whether it is in that mode.
-	readerAvailable bool
-	readerActive    bool
-	// revealed is whether the title bar shows in full screen, where it
-	// hides until the pointer reaches the top of the window.
-	revealed bool
-	// keyboard is whether the keyboard brought the bar back, as Cmd+L
-	// does: it stays then until Escape, a press on the page, or a submit,
-	// rather than going as the pointer leaves it.
-	keyboard bool
-	// focusField asks the next frame to put the keyboard in the address
-	// field; focusPage gives it back to the page after the bar goes.
-	focusField bool
-	focusPage  bool
-	// theme is the native UI theme matching the page's current theme, nil
-	// until the page reports its choice; the system appearance fills in.
-	theme *ui.Theme
+	web          *mygo.WebView
+	webSig       *ui.Signal[*mygo.WebView]
+	webEl        ui.Element
+	addressInput ui.Element
+	// currentTheme is the latest theme reported by the page, kept across
+	// windows so a recreated window paints the right chrome at once.
+	currentTheme *ui.Theme
+
+	address         *ui.Signal[string]
+	documentOpen    *ui.Signal[bool]
+	readerAvailable *ui.Signal[bool]
+	readerActive    *ui.Signal[bool]
+	revealed        *ui.Signal[bool]
+	keyboard        *ui.Signal[bool]
+	fullscreen      *ui.Signal[bool]
+	theme           *ui.Signal[*ui.Theme]
+}
+
+// reset clears the window-scoped state and makes fresh signals for the view
+// of a newly created window.
+func (s *nativeShell) reset() {
+	s.web = nil
+	s.webSig = ui.NewSignal[*mygo.WebView](nil)
+	s.webEl = ui.Element{}
+	s.addressInput = ui.Element{}
+	s.address = ui.NewSignal("")
+	s.documentOpen = ui.NewSignal(false)
+	s.readerAvailable = ui.NewSignal(false)
+	s.readerActive = ui.NewSignal(false)
+	s.revealed = ui.NewSignal(false)
+	s.keyboard = ui.NewSignal(false)
+	s.fullscreen = ui.NewSignal(false)
+	s.theme = ui.NewSignal(s.currentTheme)
+}
+
+// update applies fn to the window's signals, waking its view when one is
+// shown.
+func (s *nativeShell) update(fn func()) {
+	if mainWindow != nil && !mainWindow.IsDestroyed() {
+		mainWindow.Update(fn)
+		return
+	}
+	fn()
 }
 
 // fullScreenEdge is the height of the strip at the top of a full-screen
 // window that brings the title bar back.
 const fullScreenEdge = 14
 
-// fullScreen reports whether the window is in full screen. The page keeps
-// its room then: the bar shows over it, rather than above it.
-func (s *nativeShell) fullScreen() bool {
-	return mainWindow != nil && !mainWindow.IsDestroyed() && mainWindow.IsFullScreen()
+// externalOpen reports whether the active page has an address outside the
+// app that can be opened in the system's default application.
+func (s *nativeShell) externalOpen() bool {
+	return s.documentOpen.Get() && !strings.HasPrefix(s.address.Get(), "lamplight://")
 }
 
-// invalidateWindow redraws the window's native UI.
-func invalidateWindow() {
-	if mainWindow != nil && !mainWindow.IsDestroyed() {
-		mainWindow.Invalidate()
+// buttonCount is how many action buttons sit inside the address field: the
+// reader toggle and the open-external button when each applies.
+func (s *nativeShell) buttonCount() int {
+	n := 0
+	if s.readerAvailable.Get() {
+		n++
 	}
+	if s.externalOpen() {
+		n++
+	}
+	return n
 }
 
-func (s *nativeShell) view(c *ui.Context) {
-	if s.web == nil || shellSvc == nil {
-		return
-	}
-	if s.theme != nil {
-		c.SetTheme(s.theme)
-	}
-	bar := c.TitleBar()
-	t := c.Theme()
-	full := s.fullScreen()
-	s.windowShortcuts(c, full)
-	ui.Column(c).Fill().Children(func() {
-		if !full {
-			s.titleBar(c, bar, t, true)
-		}
-		web := ui.WebView(c, s.web).Grow(1)
-		if s.focusPage {
-			web.Focus()
-			s.web.Focus()
-			s.focusPage = false
+func (s *nativeShell) view() {
+	c := ui.Current()
+	ui.Effect(func() {
+		if th := s.theme.Get(); th != nil {
+			c.SetTheme(th)
 		}
 	})
-	if full {
-		s.autoTitleBar(c, bar, t)
-	}
+	t := ui.Untrack(c.Theme)
+	bar := c.TitleBar()
+	s.windowShortcuts()
+	ui.Show(func() bool {
+		return s.fullscreen.Get() && s.revealed.Get() && s.keyboard.Get()
+	}, func() {
+		ui.Shortcut(0, ui.KeyEscape, func() { s.hideKeyboardBar() })
+	})
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Dynamic(func() {
+			if !s.fullscreen.Get() {
+				s.titleBar(bar, t, true)
+			}
+		})
+		ui.Dynamic(func() {
+			if w := s.webSig.Get(); w != nil {
+				ui.WebView(w).Ref(&s.webEl).Style(style.Grow(1))
+			}
+		})
+	})
+	ui.Show(s.fullscreen, func() {
+		s.autoTitleBar(bar, t)
+	})
 }
 
 // windowShortcuts binds the reader's keyboard shortcuts. The native toolbar
 // and the page share commands.json, so a shortcut asks the page to run the
 // same command the web header uses. On macOS the app menu carries the
 // accelerators; elsewhere the window shortcuts do.
-func (s *nativeShell) windowShortcuts(c *ui.Context, full bool) {
+func (s *nativeShell) windowShortcuts() {
 	// Cmd+L brings the address field into focus, revealing the title bar
 	// first when the window is full screen, as a browser's does.
-	c.OnWindowShortcut(ui.Cmd, ui.KeyL, func() {
-		if full {
-			s.revealed = true
-			s.keyboard = true
+	ui.Shortcut(ui.Cmd, ui.KeyL, func() {
+		if s.fullscreen.Peek() {
+			s.revealed.Set(true)
+			s.keyboard.Set(true)
 		}
-		s.focusField = true
-		invalidateWindow()
+		if s.addressInput.Valid() {
+			s.addressInput.Focus()
+		}
 	})
-	if full && s.revealed && s.keyboard {
-		c.OnWindowShortcut(0, ui.KeyEscape, func() { s.hideKeyboardBar() })
-	}
 	if runtime.GOOS == "darwin" {
 		return
 	}
-	c.OnWindowShortcut(ui.Cmd, ui.KeyT, func() { broadcastCommand("newTab") })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyW, func() { broadcastCommand("closeTab") })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyO, func() { broadcastCommand("openFile") })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() { broadcastCommand("reload") })
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyR, func() { broadcastCommand("reader") })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyEqual, func() { broadcastCommand("zoomIn") })
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { broadcastCommand("zoomIn") })
-	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { broadcastCommand("zoomOut") })
-	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { broadcastCommand("zoomReset") })
+	ui.Shortcut(ui.Cmd, ui.KeyT, func() { broadcastCommand("newTab") })
+	ui.Shortcut(ui.Cmd, ui.KeyW, func() { broadcastCommand("closeTab") })
+	ui.Shortcut(ui.Cmd, ui.KeyO, func() { broadcastCommand("openFile") })
+	ui.Shortcut(ui.Cmd, ui.KeyR, func() { broadcastCommand("reload") })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyR, func() { broadcastCommand("reader") })
+	ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { broadcastCommand("zoomIn") })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { broadcastCommand("zoomIn") })
+	ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { broadcastCommand("zoomOut") })
+	ui.Shortcut(ui.Cmd, ui.Key0, func() { broadcastCommand("zoomReset") })
+}
+
+// hideTitleBar hides the full-screen title bar.
+func (s *nativeShell) hideTitleBar() {
+	s.revealed.Set(false)
+	s.keyboard.Set(false)
 }
 
 // hideKeyboardBar hides the title bar the keyboard brought back, and gives
 // the keyboard to the page, where the reader goes on.
 func (s *nativeShell) hideKeyboardBar() {
-	s.revealed = false
-	s.keyboard = false
-	s.focusPage = true
-	invalidateWindow()
+	s.hideTitleBar()
+	if s.webEl.Valid() {
+		s.webEl.Focus()
+	}
+	if s.web != nil {
+		s.web.Focus()
+	}
 }
 
 // autoTitleBar shows the title bar of a full-screen window over the page
@@ -231,30 +269,41 @@ func (s *nativeShell) hideKeyboardBar() {
 // and goes. Built in an Overlay, it stays out of the layout: the page keeps
 // its size as the bar comes and goes, and only the strip that brings the
 // bar back takes the pointer over the page.
-func (s *nativeShell) autoTitleBar(c *ui.Context, bar ui.TitleBar, t *ui.Theme) {
-	ui.Overlay(c, func() {
-		if !s.revealed {
-			edge := ui.Row(c).Absolute().Left(0).Right(0).Top(0).Height(fullScreenEdge)
-			if edge.Hovered() {
-				s.revealed = true
-				s.keyboard = false
-				c.Invalidate()
-			}
-			return
-		}
-		// The bar stays while the pointer is on it, and while anything in
-		// it has the keyboard, as the address field does while typed in.
-		row := s.titleBar(c, bar, t, false).Transition(ui.ElementTransition{
-			Duration:     120 * time.Millisecond,
-			ExitDuration: 160 * time.Millisecond,
-			Enter:        &ui.Motion{Opacity: 0},
-			Exit:         &ui.Motion{Opacity: 0},
+func (s *nativeShell) autoTitleBar(bar ui.Reader[ui.TitleBar], t *ui.Theme) {
+	ui.Overlay(func() {
+		ui.Show(s.revealed, func() {
+			hovered := ui.NewSignal(false)
+			row := s.titleBar(bar, t, false).Style(
+				style.Enter(style.Opacity(0)),
+				style.Exit(style.Opacity(0)),
+				ui.Animate(&ui.Transition{
+					Animation:    ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut},
+					ExitDuration: 160 * time.Millisecond,
+					Opacity:      true,
+				}),
+			)
+			// The bar stays while the pointer is on it, and while anything in
+			// it has the keyboard, as the address field does while typed in.
+			row.OnHover(func(in bool) {
+				hovered.Set(in)
+				if !in && !row.FocusWithin() {
+					s.hideTitleBar()
+				}
+			}).OnFocusLeave(func() {
+				if !hovered.Peek() {
+					s.hideTitleBar()
+				}
+			})
+		}, func() {
+			ui.Row().Style(
+				style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Height(fullScreenEdge),
+			).OnHover(func(in bool) {
+				if in {
+					s.revealed.Set(true)
+					s.keyboard.Set(false)
+				}
+			})
 		})
-		if !row.Hovered() && !row.FocusWithin() {
-			s.revealed = false
-			s.keyboard = false
-			c.Invalidate()
-		}
 	})
 }
 
@@ -262,108 +311,119 @@ func (s *nativeShell) autoTitleBar(c *ui.Context, bar ui.TitleBar, t *ui.Theme) 
 // column at its left, the address field, and the history and settings
 // buttons. In the window it sits above the page and drags the window; in
 // full screen, inLayout is false and it shows over the page at its top.
-func (s *nativeShell) titleBar(c *ui.Context, bar ui.TitleBar, t *ui.Theme, inLayout bool) ui.Element {
-	row := ui.Row(c).
-		Height(max(bar.Height, 44)).
-		Padding(0, bar.Right+12, 0, 0).
-		AlignItems(ui.Center).
-		Background(t.Background).
-		BorderWidth(0, 0, 1, 0).
-		BorderColor(t.Border)
+func (s *nativeShell) titleBar(bar ui.Reader[ui.TitleBar], t *ui.Theme, inLayout bool) ui.Element {
+	row := ui.Row().Style(
+		style.Align(style.Center),
+		style.Background(style.Palette.Background),
+		style.BorderColor(style.Palette.Border),
+		style.BorderWidth(0, 0, 1, 0),
+		style.Dynamic(func() style.Attr {
+			b := bar.Get()
+			return style.Of(style.Height(max(b.Height, 44)), style.Padding(0, b.Right+12, 0, 0))
+		}),
+	)
 	if inLayout {
 		row = row.DragWindow()
 	} else {
-		row = row.Absolute().Left(0).Right(0).Top(0)
+		row = row.Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0))
 	}
 	return row.Children(func() {
-		ui.Row(c).
-			Width(tabColumnWidth).
-			Padding(0, 0, 0, bar.Left+12).
-			AlignItems(ui.Center).
-			Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, appLogo).FontSize(28).TextColor(ui.Hex("#6E8B9A"))
-					// 霁青: the blue of a clearing sky after rain.
-					// Family names on this Mac: 京華老宋體 is
-					// KingHwaOldSong, 华康宋体 the W7 cut is
-					// DFPSongW7-GB, and 宋体 is Songti SC.
-					ui.Text(c, "青灯伴读").
-						Font("KingHwaOldSong, DFPSongW7-GB, Songti SC").
-						Bold().
-						FontSize(20).
-						TextColor(ui.Hex("#6E8B9A"))
-				})
-				ui.Spacer(c)
+		ui.Row().Style(
+			style.Width(tabColumnWidth),
+			style.Align(style.Center),
+			style.Dynamic(func() style.Attr {
+				return style.Padding(0, 0, 0, bar.Get().Left+12)
+			}),
+		).Children(func() {
+			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				ui.Icon(appLogo).Style(style.FontSize(28), style.TextColor(style.Hex("#6E8B9A")))
+				// 霁青: the blue of a clearing sky after rain.
+				// Family names on this Mac: 京華老宋體 is
+				// KingHwaOldSong, 华康宋体 the W7 cut is
+				// DFPSongW7-GB, and 宋体 is Songti SC.
+				ui.Text("青灯伴读").Style(
+					style.Font("KingHwaOldSong, DFPSongW7-GB, Songti SC"),
+					style.FontWeight(style.Bold),
+					style.FontSize(20),
+					style.TextColor(style.Hex("#6E8B9A")),
+				)
 			})
-		// The app's own pages, as the usage guide, have no file or site
-		// outside the app to open them with.
-		external := s.documentOpen && !strings.HasPrefix(s.address, "lamplight://")
-		buttons := 0
-		if s.readerAvailable {
-			buttons++
-		}
-		if external {
-			buttons++
-		}
-		field := ui.Row(c).Grow(1).AlignItems(ui.Center)
+			ui.Spacer()
+		})
+		field := ui.Row().Style(style.Grow(1), style.Align(style.Center))
 		field.Children(func() {
-			address := ui.TextInput(c, &s.address).
+			address := ui.TextInput(s.address).
 				Placeholder("输入网址或本地文件路径，回车打开").
-				Label("文档地址").
-				Grow(1).
-				ReadOnly(s.documentOpen)
-			if buttons > 0 {
-				// Room at the right for the buttons inside the field.
-				address.Padding(t.Space(1.5), fieldButtonsRoom(t, buttons), t.Space(1.5), t.Space(2.5))
+				ReadOnly(s.documentOpen).
+				OnSubmit(func() {
+					if url := strings.TrimSpace(s.address.Peek()); url != "" {
+						_ = app.ShellNavigate.Broadcast(url)
+					}
+					// The bar summoned to type an address steps away once it
+					// has opened the page.
+					if s.keyboard.Peek() {
+						s.hideKeyboardBar()
+					}
+				})
+			address.Label("文档地址")
+			el := address.Style(
+				style.Grow(1),
+				style.Dynamic(func() style.Attr {
+					n := s.buttonCount()
+					if n <= 0 {
+						return style.Padding(t.Space(1.5), t.Space(2.5))
+					}
+					// Room at the right for the buttons inside the field.
+					return style.Padding(t.Space(1.5), fieldButtonsRoom(t, n), t.Space(1.5), t.Space(2.5))
+				}),
+			)
+			s.addressInput = el
+			if s.fullscreen.Peek() && s.keyboard.Peek() {
+				el.AutoFocus()
 			}
-			if s.focusField {
-				address.Focus()
-				s.focusField = false
-			}
-			if address.Submitted() {
-				if url := strings.TrimSpace(s.address); url != "" {
-					_ = app.ShellNavigate.Broadcast(url)
-				}
-				// The bar summoned to type an address steps away once it
-				// has opened the page.
-				if s.keyboard {
-					s.hideKeyboardBar()
-				}
-			}
-			right := t.Space(0.75)
-			if external {
+			ui.Show(func() bool { return s.externalOpen() }, func() {
 				// The open button is the field's rightmost button.
-				open := iconButton(c, openIcon, commandLabel("openExternal"), commandTip("openExternal")).
-					Absolute().Right(right).Top(0).Bottom(0)
-				if open.Clicked() {
-					if err := shellSvc.OpenDocument(s.address); err != nil {
+				open := iconButton(openIcon, commandLabel("openExternal"), commandTip("openExternal")).
+					Style(style.Position(style.Absolute), style.Right(t.Space(0.75)), style.Top(0), style.Bottom(0))
+				open.OnClick(func() {
+					if err := shellSvc.OpenDocument(s.address.Peek()); err != nil {
 						log.Printf("lamplight: open document: %v", err)
 					}
-				}
-				right += fieldButtonSize + t.Space(1)
-			}
-			if s.readerAvailable {
+				})
+			})
+			ui.Show(s.readerAvailable, func() {
 				// Reader mode stands to the left of the open button.
-				reader := iconButton(c, readerIcon, commandLabel("reader"), commandTip("reader"))
-				if s.readerActive {
-					reader = reader.Background(t.SurfacePressed).TextColor(t.Accent)
-				}
-				reader = reader.AccessSelected(s.readerActive).Absolute().Right(right).Top(0).Bottom(0)
-				if reader.Clicked() {
+				reader := iconButton(readerIcon, commandLabel("reader"), commandTip("reader"))
+				reader = reader.AccessSelected(s.readerActive).Style(
+					style.Position(style.Absolute),
+					style.Top(0),
+					style.Bottom(0),
+					style.Dynamic(func() style.Attr {
+						right := t.Space(0.75)
+						if s.externalOpen() {
+							right += fieldButtonSize + t.Space(1)
+						}
+						if s.readerActive.Get() {
+							return style.Of(style.Right(right), style.Background(style.Palette.SurfacePressed), style.TextColor(style.Palette.Accent))
+						}
+						return style.Right(right)
+					}),
+				)
+				reader.OnClick(func() {
 					broadcastCommand("reader")
-				}
-			}
+				})
+			})
 		})
-		ui.Row(c).Gap(4).Padding(0, 0, 0, toolbarGap).Children(func() {
-			if iconButton(c, anthologyIcon, commandLabel("anthology"), commandTip("anthology")).Clicked() {
+		ui.Row().Style(style.Gap(4), style.Padding(0, 0, 0, toolbarGap)).Children(func() {
+			iconButton(anthologyIcon, commandLabel("anthology"), commandTip("anthology")).OnClick(func() {
 				broadcastCommand("anthology")
-			}
-			if iconButton(c, historyIcon, commandLabel("history"), commandTip("history")).Clicked() {
+			})
+			iconButton(historyIcon, commandLabel("history"), commandTip("history")).OnClick(func() {
 				broadcastCommand("history")
-			}
-			if iconButton(c, settingsIcon, commandLabel("settings"), commandTip("settings")).Clicked() {
+			})
+			iconButton(settingsIcon, commandLabel("settings"), commandTip("settings")).OnClick(func() {
 				broadcastCommand("settings")
-			}
+			})
 		})
 	})
 }
@@ -392,21 +452,14 @@ func windowOptions() mygo.WindowOptions {
 // main-thread callbacks (the tray icon and Dock activation).
 func showMainWindow() {
 	if mainWindow == nil || mainWindow.IsDestroyed() {
+		mainShell.reset()
 		w := mygo.NewWindow(windowOptions())
-		mainShell.web = nil
-		mainShell.revealed = false
-		mainShell.keyboard = false
-		mainShell.focusField = false
-		mainShell.focusPage = false
 		web, err := w.NewWebView(mygo.WebViewOptions{URL: "/?nativebar=1"})
 		if err != nil {
 			log.Printf("lamplight: reader web view: %v", err)
 		} else {
 			mainShell.web = web
-			mainShell.address = ""
-			mainShell.documentOpen = false
-			mainShell.readerAvailable = false
-			mainShell.readerActive = false
+			mainShell.webSig.Set(web)
 			// A web content process that crashes (a heavy page, memory
 			// pressure) leaves the window blank while the native title bar
 			// keeps painting. Nothing in the page can recover from that, so
@@ -445,15 +498,24 @@ func showMainWindow() {
 		// The title bar hides when the window fills the screen, and comes
 		// back when the pointer reaches the top edge or Cmd+L asks.
 		w.OnEnterFullScreen(func() {
-			mainShell.revealed = false
-			mainShell.keyboard = false
-			mainShell.focusField = false
-			w.Invalidate()
+			w.Update(func() {
+				if mainShell.fullscreen == nil {
+					return
+				}
+				mainShell.fullscreen.Set(true)
+				mainShell.revealed.Set(false)
+				mainShell.keyboard.Set(false)
+			})
 		})
 		w.OnLeaveFullScreen(func() {
-			mainShell.revealed = false
-			mainShell.keyboard = false
-			w.Invalidate()
+			w.Update(func() {
+				if mainShell.fullscreen == nil {
+					return
+				}
+				mainShell.fullscreen.Set(false)
+				mainShell.revealed.Set(false)
+				mainShell.keyboard.Set(false)
+			})
 		})
 		w.OnClose(func(e *mygo.CloseEvent) {
 			if quitting {
@@ -463,10 +525,9 @@ func showMainWindow() {
 			w.Hide()
 		})
 		mainWindow = w
-		if mainShell.theme != nil {
-			_ = w.SetBackgroundColor(colorHex(mainShell.theme.Background))
+		if mainShell.currentTheme != nil {
+			_ = w.SetBackgroundColor(colorHex(mainShell.currentTheme.Background))
 		}
-		w.Invalidate()
 	}
 	mygo.App.Show()
 	if mainWindow.IsMinimized() {
@@ -474,6 +535,11 @@ func showMainWindow() {
 	}
 	mainWindow.Show()
 	mainWindow.Focus()
+	mainWindow.Update(func() {
+		if mainShell.fullscreen != nil {
+			mainShell.fullscreen.Set(mainWindow.IsFullScreen())
+		}
+	})
 }
 
 // showGuide brings the reader forward and asks the page to open the usage
@@ -584,32 +650,41 @@ func main() {
 	mygo.Bind(fonts)
 	mygo.Bind(shellSvc)
 	app.SetShellAddressHandler(func(address string) {
-		mainShell.address = address
 		// The page reports an address only when its active tab changes: a
 		// start tab has none, a document tab has one. Typing into the
 		// field stays in the field, so this keeps reading the tab's state.
-		mainShell.documentOpen = strings.TrimSpace(address) != ""
-		if mainWindow != nil && !mainWindow.IsDestroyed() {
-			mainWindow.Invalidate()
-		}
+		mainShell.update(func() {
+			if mainShell.address == nil {
+				return
+			}
+			mainShell.address.Set(address)
+			mainShell.documentOpen.Set(strings.TrimSpace(address) != "")
+		})
 	})
 	app.SetShellReaderHandler(func(available, active bool) {
-		mainShell.readerAvailable = available
-		mainShell.readerActive = active
-		if mainWindow != nil && !mainWindow.IsDestroyed() {
-			mainWindow.Invalidate()
-		}
+		mainShell.update(func() {
+			if mainShell.readerAvailable == nil {
+				return
+			}
+			mainShell.readerAvailable.Set(available)
+			mainShell.readerActive.Set(active)
+		})
 	})
 	app.SetShellThemeHandler(func(theme string, dark bool) {
-		mainShell.theme = nativeTheme(theme, dark)
+		th := nativeTheme(theme, dark)
+		mainShell.currentTheme = th
 		if mainWindow != nil && !mainWindow.IsDestroyed() {
-			_ = mainWindow.SetBackgroundColor(colorHex(mainShell.theme.Background))
+			_ = mainWindow.SetBackgroundColor(colorHex(th.Background))
 			if dark {
 				mainWindow.SetWindowButtonsTheme(mygo.ThemeDark)
 			} else {
 				mainWindow.SetWindowButtonsTheme(mygo.ThemeLight)
 			}
-			mainWindow.Invalidate()
+			mainWindow.Update(func() {
+				if mainShell.theme != nil {
+					mainShell.theme.Set(th)
+				}
+			})
 		}
 	})
 
