@@ -136,6 +136,9 @@ type nativeShell struct {
 	// field; focusPage gives it back to the page after the bar goes.
 	focusField bool
 	focusPage  bool
+	// theme is the native UI theme matching the page's current theme, nil
+	// until the page reports its choice; the system appearance fills in.
+	theme *ui.Theme
 }
 
 // fullScreenEdge is the height of the strip at the top of a full-screen
@@ -158,6 +161,9 @@ func invalidateWindow() {
 func (s *nativeShell) view(c *ui.Context) {
 	if s.web == nil || shellSvc == nil {
 		return
+	}
+	if s.theme != nil {
+		c.SetTheme(s.theme)
 	}
 	bar := c.TitleBar()
 	t := c.Theme()
@@ -457,6 +463,9 @@ func showMainWindow() {
 			w.Hide()
 		})
 		mainWindow = w
+		if mainShell.theme != nil {
+			_ = w.SetBackgroundColor(colorHex(mainShell.theme.Background))
+		}
 		w.Invalidate()
 	}
 	mygo.App.Show()
@@ -588,6 +597,18 @@ func main() {
 		mainShell.readerAvailable = available
 		mainShell.readerActive = active
 		if mainWindow != nil && !mainWindow.IsDestroyed() {
+			mainWindow.Invalidate()
+		}
+	})
+	app.SetShellThemeHandler(func(theme string, dark bool) {
+		mainShell.theme = nativeTheme(theme, dark)
+		if mainWindow != nil && !mainWindow.IsDestroyed() {
+			_ = mainWindow.SetBackgroundColor(colorHex(mainShell.theme.Background))
+			if dark {
+				mainWindow.SetWindowButtonsTheme(mygo.ThemeDark)
+			} else {
+				mainWindow.SetWindowButtonsTheme(mygo.ThemeLight)
+			}
 			mainWindow.Invalidate()
 		}
 	})

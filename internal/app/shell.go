@@ -35,6 +35,8 @@ var (
 	shellAddressFunc func(string)
 	shellReaderMu    sync.Mutex
 	shellReaderFunc  func(available, active bool)
+	shellThemeMu     sync.Mutex
+	shellThemeFunc   func(theme string, dark bool)
 )
 
 // SetShellAddressHandler sets what the native title bar does with an address
@@ -53,6 +55,15 @@ func SetShellReaderHandler(fn func(available, active bool)) {
 	shellReaderMu.Lock()
 	shellReaderFunc = fn
 	shellReaderMu.Unlock()
+}
+
+// SetShellThemeHandler sets what the native title bar does when the page
+// reports the reader's theme choice and the light/dark appearance it
+// resolves to. It is called by the app's main package.
+func SetShellThemeHandler(fn func(theme string, dark bool)) {
+	shellThemeMu.Lock()
+	shellThemeFunc = fn
+	shellThemeMu.Unlock()
 }
 
 // Shell carries the active tab's address and reader state between the page
@@ -98,6 +109,21 @@ func (s *Shell) SetReaderState(available, active bool) {
 		shellReaderMu.Unlock()
 		if changed != nil {
 			changed(available, active)
+		}
+	})
+}
+
+// SetTheme is called by the page when its theme or the light/dark appearance
+// that choice resolves to changes, so the native title bar can paint from the
+// same palette as the app's own surfaces.
+func (s *Shell) SetTheme(theme string, dark bool) {
+	theme = normalizeTheme(theme)
+	mygo.RunOnMain(func() {
+		shellThemeMu.Lock()
+		changed := shellThemeFunc
+		shellThemeMu.Unlock()
+		if changed != nil {
+			changed(theme, dark)
 		}
 	})
 }

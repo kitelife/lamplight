@@ -54,8 +54,11 @@ Neutrals are `--neutral-0…11` mapped to semantic roles:
   Inkstone themes (`src/theme.ts` `THEME_OPTIONS`, painted by
   `theme-flavors.css` which also overrides code syntax variables
   `--doc-code-*`).
-- Native window chrome uses `light-dark(#f6f7f9, #101216)` and a 44px hidden
-  title bar drawn by `main.go`.
+- Native window chrome is a 44px hidden title bar drawn by `main.go`. The
+  page reports its theme and appearance so the bar paints from the same
+  `--surface`, text, border and accent tokens as the tab column and results
+  pane (`theme.go` mirrors the token values); the window fallback background
+  stays `light-dark(#f6f7f9, #101216)` until that first report.
 
 ### Typography
 

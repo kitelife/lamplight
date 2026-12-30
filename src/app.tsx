@@ -303,6 +303,15 @@ export default function App() {
     return () => mq.removeEventListener("change", apply);
   }, [config]);
 
+  // The native title bar paints its own chrome, so it gets the same theme and
+  // light/dark appearance to keep its background on the app's surface.
+  useEffect(() => {
+    if (!nativeBar || !config) return;
+    void Shell.setTheme(normalizeTheme(config.theme), appearance === "dark").catch((err) =>
+      console.error("shell theme:", err),
+    );
+  }, [nativeBar, config, appearance]);
+
   // The code blocks of answers wear the theme the reader picked.
   useEffect(() => {
     document.documentElement.dataset.codeTheme = config?.codeTheme || "soft";

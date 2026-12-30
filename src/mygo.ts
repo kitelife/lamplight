@@ -472,6 +472,14 @@ export const Shell = {
   setReaderState(available: boolean, active: boolean): Promise<void> {
     return call("Shell.SetReaderState", available, active);
   },
+  /**
+   * SetTheme is called by the page when its theme or the light/dark appearance
+   * that choice resolves to changes, so the native title bar can paint from the
+   * same palette as the app's own surfaces.
+   */
+  setTheme(theme: string, dark: boolean): Promise<void> {
+    return call("Shell.SetTheme", theme, dark);
+  },
 } as const;
 
 // ---- Events ----
