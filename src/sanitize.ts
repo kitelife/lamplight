@@ -100,8 +100,9 @@ function randomNonce(): string {
  *  itself forwards what the reader needs — selection releases, presses,
  *  right-clicks, scrolls, link clicks — to the parent, which listens here
  *  (html-view).
- *  It runs early in <head>, calls only window.parent.__lpFrameEvent, and
- *  resolves links against the injected <base>. */
+ *  It runs early in <head>, calls only window.parent.__lpFrameEvent,
+ *  resolves links against the injected <base>, and reveals media whose
+ *  fade-in script was stripped. */
 const RELAY_SRC = `
 (function () {
   "use strict";
@@ -190,6 +191,25 @@ const RELAY_SRC = `
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", watchMathDiagrams);
   else watchMathDiagrams();
+  // Sites often fade media in from opacity:0 once their script observer or
+  // loader runs. The sanitized page strips those scripts, so a loaded image
+  // would stay invisible forever. Reveal media that finished loading and is
+  // still fully transparent; lazy ones are caught when their load fires.
+  function revealHiddenMedia() {
+    var media = document.querySelectorAll("img, video");
+    for (var i = 0; i < media.length; i++) {
+      var el = media[i];
+      var loaded = el.tagName === "IMG" ? el.complete && el.naturalWidth > 0 : el.readyState >= 2;
+      if (!loaded) continue;
+      try {
+        if (getComputedStyle(el).opacity === "0") el.style.setProperty("opacity", "1", "important");
+      } catch (err) {}
+    }
+  }
+  document.addEventListener("load", revealHiddenMedia, true);
+  window.addEventListener("load", revealHiddenMedia);
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", revealHiddenMedia);
+  else revealHiddenMedia();
   document.addEventListener("submit", function (e) { e.preventDefault(); }, true);
 })();
 `;

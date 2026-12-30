@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent, WheelEvent as ReactWheelEvent } from "react";
 import type { Tab } from "@/types";
 import styles from "./app.module.css";
 
@@ -28,11 +29,65 @@ export function SideTabItem({
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [editing, setEditing] = useState(false);
+  const [revealed, setRevealed] = useState(false);
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const tabButtonRef = useRef<HTMLButtonElement>(null);
   const cancelled = useRef(false);
+  const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const suppressClick = useRef(false);
+  const wheelAccum = useRef(0);
+
+  // The close button stays out of sight until the tab is swiped left, so a
+  // stray click can't discard a tab; wheel (trackpad) and pointer drag both
+  // count as a swipe, and swiping back right tucks the button away again.
+  const onWheel = (e: ReactWheelEvent) => {
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    wheelAccum.current += e.deltaX;
+    if (wheelAccum.current > 40) {
+      wheelAccum.current = 0;
+      setRevealed(true);
+    } else if (wheelAccum.current < -40) {
+      wheelAccum.current = 0;
+      setRevealed(false);
+    }
+  };
+
+  const onPointerDown = (e: ReactPointerEvent) => {
+    if (e.button !== 0 || editing) return;
+    drag.current = { x: e.clientX, y: e.clientY, moved: false };
+    const onMove = (ev: PointerEvent) => {
+      const d = drag.current;
+      if (!d) return;
+      const dx = ev.clientX - d.x;
+      const dy = ev.clientY - d.y;
+      if (!d.moved) {
+        if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 6) {
+          drag.current = null;
+          return;
+        }
+        if (Math.abs(dx) < 6) return;
+        d.moved = true;
+      }
+      if (dx <= -24) setRevealed(true);
+      else if (dx >= 24) setRevealed(false);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (drag.current?.moved) {
+        // Swallow the click that follows a drag so swiping doesn't select.
+        suppressClick.current = true;
+        window.setTimeout(() => {
+          suppressClick.current = false;
+        }, 0);
+      }
+      drag.current = null;
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
 
   useEffect(() => {
     if (!editing) return;
@@ -83,7 +138,13 @@ export function SideTabItem({
       data-kind={tab.kind}
       data-format={tab.format === "epub" ? "epub" : undefined}
       data-local={tab.kind === "html" && tab.url.startsWith("/") ? "true" : undefined}
-      className={styles.sideTab + (active ? " " + styles.sideTabActive : "")}
+      className={
+        styles.sideTab +
+        (active ? " " + styles.sideTabActive : "") +
+        (revealed ? " " + styles.sideTabRevealed : "")
+      }
+      onWheel={onWheel}
+      onPointerDown={onPointerDown}
       onContextMenu={(e) => {
         e.preventDefault();
         // Only a document tab carries a name worth renaming.
@@ -119,7 +180,11 @@ export function SideTabItem({
           ref={tabButtonRef}
           type="button"
           className={styles.sideTabButton}
-          onClick={() => onSelect(tab.id)}
+          onClick={() => {
+            if (suppressClick.current) return;
+            setRevealed(false);
+            onSelect(tab.id);
+          }}
           title={tab.url || tab.title}
           aria-current={active ? "page" : undefined}
         >
@@ -129,6 +194,8 @@ export function SideTabItem({
       <button
         type="button"
         className={styles.sideTabClose}
+        tabIndex={revealed ? 0 : -1}
+        aria-hidden={revealed ? undefined : true}
         onClick={() => onClose(tab.id)}
         title="关闭标签页"
         aria-label={`关闭标签页：${tab.title}`}

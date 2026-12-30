@@ -16,8 +16,9 @@ export const URL_ATTRS = new Set([
 /** Attributes that can trigger navigation or nested documents. */
 export const STRIP_ATTRS = new Set(["srcdoc", "action", "formaction", "ping", "nonce"]);
 
-/** CSS that could run code. */
-export const UNSAFE_CSS = /(?:javascript:|vbscript:|expression\s*\(|-moz-binding|behavior\s*:)/i;
+/** CSS that could run code. `behavior` must be a standalone property, so
+ *  `scroll-behavior` and other hyphenated properties stay allowed. */
+export const UNSAFE_CSS = /(?:javascript:|vbscript:|expression\s*\(|-moz-binding|(?:^|[\s;{])behavior\s*:)/i;
 
 /** srcset values that smuggle script or an HTML document. */
 export const UNSAFE_SRCSET = /(?:^|[\s,])(?:javascript|vbscript|data:text\/html):/i;

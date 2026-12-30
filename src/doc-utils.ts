@@ -31,6 +31,29 @@ export function kindLabel(doc: { kind: string; url: string; format?: string }): 
   return "HTML";
 }
 
+/** The groups the tab column can sort its tabs into. `start` holds the empty
+ *  new-tab pages, which are not documents and always come first. */
+export type TabGroupId = "start" | "html" | "markdown" | "epub" | "pdf";
+
+/** The order and labels of the tab column's document-type groups. */
+export const TAB_GROUPS: { id: TabGroupId; label: string }[] = [
+  { id: "start", label: "新标签页" },
+  { id: "html", label: "HTML" },
+  { id: "markdown", label: "MD" },
+  { id: "epub", label: "EPUB" },
+  { id: "pdf", label: "PDF" },
+];
+
+/** tabGroup decides which document-type group a tab belongs to, mirroring
+ *  the badge kindLabel gives a document. */
+export function tabGroup(tab: { kind: string; url: string; format?: string }): TabGroupId {
+  if (tab.kind === "start") return "start";
+  if (tab.kind === "pdf") return "pdf";
+  if (tab.format === "epub" || /\.epub$/i.test(tab.url)) return "epub";
+  if (tab.format === "markdown" || isMarkdownPath(tab.url)) return "markdown";
+  return "html";
+}
+
 /** markdownName is what a Markdown tab shows as its title: the file name
  *  without the extension, taken from a local path or a URL's last segment. */
 export function markdownName(address: string): string {

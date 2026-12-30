@@ -214,6 +214,7 @@ export function mockConfig(): Config {
     theme: "auto",
     markStyle: "block",
     markColor: "",
+    tabOrder: "time",
   };
 }
 

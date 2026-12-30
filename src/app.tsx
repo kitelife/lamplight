@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { BookMarked, History, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { BookMarked, History, ListTree, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Channel, isMyGo, onFileDrop } from "mygo-runtime";
 import { Docs, Settings, Shell, events, type Config } from "@/mygo";
 import {
@@ -33,6 +33,8 @@ import {
   localFilePath,
   markdownName,
   safeHost,
+  tabGroup,
+  TAB_GROUPS,
 } from "@/doc-utils";
 import { SideTabItem } from "@/side-tab-item";
 import { HistoryPanel } from "@/history-panel";
@@ -1793,6 +1795,30 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [runCommand]);
 
+  const tabOrder = config?.tabOrder === "type" ? "type" : "time";
+  const groupedTabs = useMemo(() => {
+    if (tabOrder !== "type") return null;
+    return TAB_GROUPS.map((group) => ({
+      ...group,
+      tabs: tabs.filter((tab) => tabGroup(tab) === group.id),
+    })).filter((group) => group.tabs.length > 0);
+  }, [tabs, tabOrder]);
+
+  const renderSideTab = (tab: Tab) => (
+    <SideTabItem
+      key={tab.id}
+      tab={tab}
+      active={tab.id === activeId}
+      onClose={closeTab}
+      onRename={renameTab}
+      canFavorite={tab.kind !== "start" && !!tab.url && !isGuideUrl(tab.url)}
+      favorited={favoriteKeys.has(recentKey(tab))}
+      onSelect={selectTab}
+      onEditTags={openFavoriteTags}
+      onRemoveFavorite={unfavoriteTab}
+    />
+  );
+
   return (
     <div className={styles.app} data-sidebar={sidebarOpen ? "open" : "closed"}>
       {!nativeBar && (
@@ -1857,32 +1883,49 @@ export default function App() {
           <aside id="lp-sidebar" className={styles.sidebar} aria-label="标签页">
             <div className={styles.sidebarHead}>
               <span className={styles.sidebarTitle}>标签页</span>
-              <button
-                type="button"
-                className={styles.iconButton}
-                onClick={() => runCommand("newTab")}
-                title={commandTitle("newTab")}
-                aria-label={commandLabel("newTab")}
-                aria-keyshortcuts={commandAriaKeyshortcuts("newTab")}
-              >
-                +
-              </button>
+              <div className={styles.sidebarActions}>
+                <button
+                  type="button"
+                  className={styles.iconButton + (tabOrder === "type" ? " " + styles.iconButtonActive : "")}
+                  onClick={() => {
+                    if (!config) return;
+                    saveConfig({ ...config, tabOrder: tabOrder === "type" ? "time" : "type" });
+                  }}
+                  title={tabOrder === "type" ? "按打开时间排序" : "按文档类型分组"}
+                  aria-label={tabOrder === "type" ? "按打开时间排序" : "按文档类型分组"}
+                  aria-pressed={tabOrder === "type"}
+                >
+                  <ListTree size={15} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={styles.iconButton}
+                  onClick={() => runCommand("newTab")}
+                  title={commandTitle("newTab")}
+                  aria-label={commandLabel("newTab")}
+                  aria-keyshortcuts={commandAriaKeyshortcuts("newTab")}
+                >
+                  +
+                </button>
+              </div>
             </div>
             <div className={styles.sidebarList}>
-              {tabs.map((tab) => (
-                <SideTabItem
-                  key={tab.id}
-                  tab={tab}
-                  active={tab.id === activeId}
-                  onClose={closeTab}
-                  onRename={renameTab}
-                  canFavorite={tab.kind !== "start" && !!tab.url && !isGuideUrl(tab.url)}
-                  favorited={favoriteKeys.has(recentKey(tab))}
-                  onSelect={selectTab}
-                  onEditTags={openFavoriteTags}
-                  onRemoveFavorite={unfavoriteTab}
-                />
-              ))}
+              {groupedTabs
+                ? groupedTabs.map((group) => (
+                    <div
+                      key={group.id}
+                      className={styles.sideGroup}
+                      role="group"
+                      aria-label={`${group.label}（${group.tabs.length}）`}
+                    >
+                      <div className={styles.sideGroupHead}>
+                        <span>{group.label}</span>
+                        <span className={styles.sideGroupCount}>{group.tabs.length}</span>
+                      </div>
+                      {group.tabs.map(renderSideTab)}
+                    </div>
+                  ))
+                : tabs.map(renderSideTab)}
             </div>
           </aside>
         )}
