@@ -81,6 +81,11 @@ export interface Config {
    * appearance's accent color.
    */
   markColor: string;
+  /**
+   * TabOrder is how the tab column lists its tabs: "time" keeps the order
+   * they were opened, "type" groups them by document type.
+   */
+  tabOrder: string;
 }
 
 /** FetchedDoc is a document fetched from the web. */

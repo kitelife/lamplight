@@ -92,6 +92,7 @@ const emptyDraft = (): Config => ({
   theme: "auto",
   markStyle: "block",
   markColor: "",
+  tabOrder: "time",
 });
 
 /** The code highlight themes an answer's code blocks may wear. */
@@ -321,6 +322,7 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
       theme: normalizeTheme(config.theme),
       markStyle: normalizeMarkStyle(config.markStyle),
       markColor: normalizeMarkColor(config.markColor),
+      tabOrder: config.tabOrder === "type" ? "type" : "time",
     };
     // A hand-edited settings file may name a provider that no longer exists.
     next.activeIndex = Math.min(Math.max(0, next.activeIndex), Math.max(0, next.providers.length - 1));
@@ -520,6 +522,7 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
       theme: normalizeTheme(draft.theme),
       markStyle: normalizeMarkStyle(draft.markStyle),
       markColor: normalizeMarkColor(draft.markColor),
+      tabOrder: draft.tabOrder === "type" ? "type" : "time",
     };
     if (providers.length > 0 && cfg.activeIndex >= providers.length) cfg.activeIndex = 0;
     onSave(cfg);

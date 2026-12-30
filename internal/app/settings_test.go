@@ -177,3 +177,20 @@ func TestNormalizeModelProxy(t *testing.T) {
 		t.Fatalf("default model proxy = %q, want %q", got, ModelProxyOn)
 	}
 }
+
+func TestNormalizeTabOrder(t *testing.T) {
+	for in, want := range map[string]string{
+		"":       TabOrderTime,
+		"time":   TabOrderTime,
+		" type ": TabOrderType,
+		"type":   TabOrderType,
+		"Tabs":   TabOrderTime,
+	} {
+		if got := normalizeTabOrder(in); got != want {
+			t.Fatalf("normalizeTabOrder(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := defaultConfig().TabOrder; got != TabOrderTime {
+		t.Fatalf("default tab order = %q, want %q", got, TabOrderTime)
+	}
+}

@@ -112,6 +112,9 @@ type Config struct {
 	// MarkColor is the color of that mark as "#rrggbb"; "" follows the
 	// appearance's accent color.
 	MarkColor string `json:"markColor"`
+	// TabOrder is how the tab column lists its tabs: "time" keeps the order
+	// they were opened, "type" groups them by document type.
+	TabOrder string `json:"tabOrder"`
 }
 
 // The reading assistant's body size, kept in the range its setting offers.
@@ -223,6 +226,22 @@ func normalizeMarkColor(color string) string {
 	return strings.ToLower(c)
 }
 
+// How the tab column orders its entries.
+const (
+	// TabOrderTime keeps the order the tabs were opened in.
+	TabOrderTime = "time"
+	// TabOrderType groups the tabs by document type.
+	TabOrderType = "type"
+)
+
+// normalizeTabOrder maps an unknown or empty order to the open-time one.
+func normalizeTabOrder(order string) string {
+	if strings.TrimSpace(order) == TabOrderType {
+		return TabOrderType
+	}
+	return TabOrderTime
+}
+
 func defaultConfig() Config {
 	return Config{
 		Engine: EngineProvider,
@@ -238,6 +257,7 @@ func defaultConfig() Config {
 		CodeTheme:      CodeThemeSoft,
 		Theme:          ThemeAuto,
 		MarkStyle:      MarkStyleBlock,
+		TabOrder:       TabOrderTime,
 	}
 }
 
@@ -368,6 +388,7 @@ func (s *Settings) load() error {
 		s.cfg.Theme = normalizeTheme(s.cfg.Theme)
 		s.cfg.MarkStyle = normalizeMarkStyle(s.cfg.MarkStyle)
 		s.cfg.MarkColor = normalizeMarkColor(s.cfg.MarkColor)
+		s.cfg.TabOrder = normalizeTabOrder(s.cfg.TabOrder)
 	})
 	return s.err
 }
@@ -409,6 +430,7 @@ func (s *Settings) Save(cfg Config) error {
 	cfg.Theme = normalizeTheme(cfg.Theme)
 	cfg.MarkStyle = normalizeMarkStyle(cfg.MarkStyle)
 	cfg.MarkColor = normalizeMarkColor(cfg.MarkColor)
+	cfg.TabOrder = normalizeTabOrder(cfg.TabOrder)
 	if err := validateProxy(cfg.Proxy); err != nil {
 		return err
 	}
