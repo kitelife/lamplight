@@ -69,11 +69,11 @@ const validProxyURL = (raw: string): boolean => {
   }
 };
 
-const emptyLogoscode = (): Config["logoscode"] => ({ command: "", model: "", extraArgs: "" });
+const emptyAgentCli = (): Config["agentCli"] => ({ command: "", model: "", extraArgs: "" });
 
 const emptyDraft = (): Config => ({
   engine: "provider",
-  logoscode: emptyLogoscode(),
+  agentCli: emptyAgentCli(),
   providers: [],
   activeIndex: 0,
   proxy: systemProxy(),
@@ -299,9 +299,9 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
         : "system";
     const next: Config = {
       ...config,
-      engine: config.engine === "logoscode" ? "logoscode" : "provider",
+      engine: config.engine === "agentcli" ? "agentcli" : "provider",
       providers: config.providers.map((p) => ({ ...p, protocol: protocolInfo(p.protocol).value })),
-      logoscode: { ...emptyLogoscode(), ...config.logoscode },
+      agentCli: { ...emptyAgentCli(), ...config.agentCli },
       proxy: {
         ...systemProxy(),
         ...config.proxy,
@@ -403,7 +403,7 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
   const fallbackSelectOptions = [{ value: NO_FALLBACK, label: "不设置回退字体" }, ...fontOptions];
 
   const dirty = baseline !== "" && JSON.stringify(draft) !== baseline;
-  const providerEngine = draft.engine !== "logoscode";
+  const providerEngine = draft.engine !== "agentcli";
   const cannotSave = providerEngine && draft.providers.length === 0;
 
   const setProvider = (i: number, patch: Partial<Provider>) => {
@@ -494,19 +494,19 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
         ? { mode, url: activeEntry.url, bypass: activeEntry.bypass }
         : { mode: mode === "manual" ? "system" : mode, url: "", bypass: "" };
     const providers = draft.providers.filter((p) => p.baseUrl.trim() && p.model.trim());
-    const engine = draft.engine === "logoscode" ? "logoscode" : "provider";
+    const engine = draft.engine === "agentcli" ? "agentcli" : "provider";
     if (engine === "provider" && providers.length === 0) {
-      setError("请至少配置一个模型服务商，或切换到 logoscode");
+      setError("请至少配置一个模型服务商，或切换到 Agent CLI");
       setSection("providers");
       return;
     }
     const cfg: Config = {
       ...draft,
       engine,
-      logoscode: {
-        command: draft.logoscode.command.trim(),
-        model: draft.logoscode.model.trim(),
-        extraArgs: draft.logoscode.extraArgs.trim(),
+      agentCli: {
+        command: draft.agentCli.command.trim(),
+        model: draft.agentCli.model.trim(),
+        extraArgs: draft.agentCli.extraArgs.trim(),
       },
       proxy,
       proxies,
@@ -681,41 +681,42 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
                     </label>
                     <label
                       className={
-                        styles.engineOption + (draft.engine === "logoscode" ? " " + styles.engineOptionActive : "")
+                        styles.engineOption + (draft.engine === "agentcli" ? " " + styles.engineOptionActive : "")
                       }
                     >
                       <input
                         type="radio"
                         name="answer-engine"
-                        checked={draft.engine === "logoscode"}
-                        onChange={() => setDraft((d) => ({ ...d, engine: "logoscode" }))}
+                        checked={draft.engine === "agentcli"}
+                        onChange={() => setDraft((d) => ({ ...d, engine: "agentcli" }))}
                       />
                       <span className={styles.engineOptionText}>
-                        <span className={styles.engineOptionTitle}>logoscode</span>
-                        <span className={styles.engineOptionHint}>调用本机的 logoscode run</span>
+                        <span className={styles.engineOptionTitle}>Agent CLI</span>
+                        <span className={styles.engineOptionHint}>调用本机的 agent CLI，如 claude、codex、gemini</span>
                       </span>
                     </label>
                   </div>
-                  {draft.engine === "logoscode" && (
+                  {draft.engine === "agentcli" && (
                     <div className={styles.formGrid}>
                       <Input
                         label="可执行文件路径"
-                        value={draft.logoscode.command}
-                        placeholder="留空自动查找 logoscode（PATH / ~/.local/bin）"
-                        onChange={(e) => setDraft((d) => ({ ...d, logoscode: { ...d.logoscode, command: e.target.value } }))}
+                        value={draft.agentCli.command}
+                        placeholder="如 claude、codex、gemini，或可执行文件的完整路径"
+                        onChange={(e) => setDraft((d) => ({ ...d, agentCli: { ...d.agentCli, command: e.target.value } }))}
                       />
                       <Input
                         label="Model（可选）"
-                        value={draft.logoscode.model}
-                        placeholder="provider/model，留空使用 logoscode 当前模型"
-                        onChange={(e) => setDraft((d) => ({ ...d, logoscode: { ...d.logoscode, model: e.target.value } }))}
+                        value={draft.agentCli.model}
+                        placeholder="填充参数中的 {model} 占位符；未写 {model} 时自动追加 --model"
+                        onChange={(e) => setDraft((d) => ({ ...d, agentCli: { ...d.agentCli, model: e.target.value } }))}
                       />
                       <div className={styles.fieldSpan}>
                         <Input
-                          label="额外参数（可选）"
-                          value={draft.logoscode.extraArgs}
-                          placeholder="如 --attach http://localhost:4096，追加到 logoscode run 之后"
-                          onChange={(e) => setDraft((d) => ({ ...d, logoscode: { ...d.logoscode, extraArgs: e.target.value } }))}
+                          label="命令行参数（可选）"
+                          value={draft.agentCli.extraArgs}
+                          description="支持 {prompt} 与 {model} 占位符；未写 {prompt} 时提示词会追加到末尾"
+                          placeholder="如 -p {prompt} --model {model}（claude）或 exec --model {model} {prompt}（codex）"
+                          onChange={(e) => setDraft((d) => ({ ...d, agentCli: { ...d.agentCli, extraArgs: e.target.value } }))}
                         />
                       </div>
                     </div>
@@ -732,9 +733,9 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
                       添加服务商
                     </Button>
                   </div>
-                  {draft.engine === "logoscode" && (
+                  {draft.engine === "agentcli" && (
                     <div className={styles.notice}>
-                      <span>当前使用 logoscode，以下服务商配置暂不生效。</span>
+                      <span>当前使用 Agent CLI，以下服务商配置暂不生效。</span>
                       <button type="button" className={styles.noticeAction} onClick={() => setDraft((d) => ({ ...d, engine: "provider" }))}>
                         切换到模型服务商
                       </button>
@@ -907,7 +908,7 @@ export function SettingsDialog({ open, config, onClose, onSave }: Props) {
                       checked={draft.modelProxy !== "off"}
                       onChange={(on) => setDraft((d) => ({ ...d, modelProxy: on ? "on" : "off" }))}
                       title="模型代理"
-                      hint="翻译与问答的模型请求也使用启用的代理配置；关闭后模型请求直连，不经过任何代理（logoscode 引擎不适用）。"
+                      hint="翻译与问答的模型请求也使用启用的代理配置；关闭后模型请求直连，不经过任何代理（Agent CLI 引擎不适用）。"
                     />
                   </div>
                 </>

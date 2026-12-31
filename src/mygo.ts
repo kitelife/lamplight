@@ -4,11 +4,25 @@ import { bind, event, type Channel } from "mygo-runtime";
 
 // ---- Types ----
 
+/** AgentCLIConfig configures the local agent CLI engine. */
+export interface AgentCLIConfig {
+  /** Command is the CLI executable; "" requires the reader to fill one in. */
+  command: string;
+  /** Model fills the {model} placeholder in ExtraArgs; "" leaves it empty. */
+  model: string;
+  /**
+   * ExtraArgs are the CLI arguments before the prompt. They may contain
+   * {prompt} and {model}; when {prompt} is absent the prompt is appended as
+   * the last argument.
+   */
+  extraArgs: string;
+}
+
 /** Config is the application configuration. */
 export interface Config {
-  /** Engine is "provider" or "logoscode"; the two are alternatives. */
+  /** Engine is "provider" or "agentcli"; the two are alternatives. */
   engine: string;
-  logoscode: LogoscodeConfig;
+  agentCli: AgentCLIConfig;
   providers: Provider[];
   activeIndex: number;
   /** Proxy is how the reader's page requests reach the web. */
@@ -118,22 +132,6 @@ export interface FetchedDoc {
    * elsewhere instead of seeing an unexplained blank page.
    */
   renderError?: string;
-}
-
-/** LogoscodeConfig configures the logoscode CLI engine. */
-export interface LogoscodeConfig {
-  /**
-   * Command is the logoscode executable; "" finds it on PATH and in the
-   * usual install locations.
-   */
-  command: string;
-  /** Model is passed as -m (provider/model); "" lets logoscode choose. */
-  model: string;
-  /**
-   * ExtraArgs are additional flags for `logoscode run`, before the prompt,
-   * such as "--attach http://localhost:4096".
-   */
-  extraArgs: string;
 }
 
 /** Message is one turn of an ask conversation: "user" or "assistant". */
@@ -268,8 +266,8 @@ export const Docs = {
 
 /**
  * LLM answers through an Anthropic-compatible message API, a Grok (xAI)
- * Responses API or, when the logoscode engine is selected, the local
- * logoscode CLI.
+ * Responses API or, when the Agent CLI engine is selected, a local agent CLI
+ * such as claude or codex.
  */
 export const LLM = {
   /**

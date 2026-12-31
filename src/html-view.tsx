@@ -132,6 +132,7 @@ type FrameEvent =
   | { type: "keyup" }
   | { type: "mousedown"; mark: boolean }
   | { type: "contextmenu"; x: number; y: number }
+  | { type: "filedrop"; files: File[]; x: number; y: number }
   | { type: "zoom"; delta: number }
   | { type: "gesturestart" }
   | { type: "gesturechange"; scale: number }
@@ -143,6 +144,46 @@ type FrameEvent =
  *  relay identifies itself with. Module level: the relay may fire before
  *  a frame's effect runs its first attach. */
 const frameHandlers = new Map<HTMLIFrameElement, (ev: FrameEvent) => void>();
+
+/** Replay files dropped on a document frame as a drop on the app's window.
+ *  The shell's runtime only hears drops on the app's own document and takes
+ *  the paths from the native drag; without the replay a file dropped on a
+ *  reading frame would open no tab and could replace the app page. */
+function replayFileDrop(files: File[], frame: HTMLIFrameElement | null, x: number, y: number): void {
+  if (files.length === 0) return;
+  const rect = frame?.getBoundingClientRect();
+  const clientX = (rect?.left ?? 0) + x;
+  const clientY = (rect?.top ?? 0) + y;
+  let dt: DataTransfer | null = null;
+  try {
+    const candidate = new DataTransfer();
+    for (const file of files) candidate.items.add(file);
+    if (candidate.files.length > 0) dt = candidate;
+  } catch {
+    dt = null;
+  }
+  let ev: Event;
+  if (dt) {
+    try {
+      ev = new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true, clientX, clientY });
+    } catch {
+      ev = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperties(ev, {
+        dataTransfer: { value: dt },
+        clientX: { value: clientX },
+        clientY: { value: clientY },
+      });
+    }
+  } else {
+    ev = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperties(ev, {
+      dataTransfer: { value: { types: ["Files"], files } },
+      clientX: { value: clientX },
+      clientY: { value: clientY },
+    });
+  }
+  window.dispatchEvent(ev);
+}
 
 /** The sink the relay script calls (see sanitize.ts). WebKit does not
  *  deliver events from a sandboxed frame to listeners the parent attached
@@ -332,6 +373,9 @@ export const HtmlView = memo(function HtmlView({
           setMenu({ x: rect.left + ev.x, y: rect.top + ev.y });
           break;
         }
+        case "filedrop":
+          replayFileDrop(ev.files, iframeRef.current, ev.x, ev.y);
+          break;
         case "zoom":
           setSel(null);
           setMenu(null);

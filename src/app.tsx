@@ -1213,13 +1213,13 @@ export default function App() {
       turnIndex?: number,
     ) => {
       // An incomplete provider is the most likely failure: say so up front.
-      // The logoscode engine needs no provider at all.
-      const viaLogoscode = config?.engine === "logoscode";
+      // The Agent CLI engine needs no provider at all.
+      const viaAgentCli = config?.engine === "agentcli";
       const active = config?.providers?.[config.activeIndex];
-      if (!viaLogoscode && (!active || !active.baseUrl || !active.token || !active.model)) {
+      if (!viaAgentCli && (!active || !active.baseUrl || !active.token || !active.model)) {
         setSettingsOpen(true);
       }
-      const engineName = viaLogoscode ? "logoscode" : active ? active.name || active.baseUrl : "(none)";
+      const engineName = viaAgentCli ? "Agent CLI" : active ? active.name || active.baseUrl : "(none)";
       const key = streamKey(tabId, id, turnIndex);
       // A retry of the same slot replaces any earlier request still running.
       const stale = activeStreams.current.get(key);

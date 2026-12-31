@@ -1112,20 +1112,20 @@ func TestE2EAnthologyFiltersByTagAndTitle(t *testing.T) {
 	}
 }
 
-// TestE2ELogoscodeEngine switches the answer engine to a fake logoscode
-// CLI and drives both Translate and Ask through it.
-func TestE2ELogoscodeEngine(t *testing.T) {
+// TestE2EAgentCLIEngine switches the answer engine to a fake Agent CLI and
+// drives both Translate and Ask through it.
+func TestE2EAgentCLIEngine(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake CLI is a shell script")
 	}
-	script := filepath.Join(t.TempDir(), "logoscode")
+	script := filepath.Join(t.TempDir(), "agentcli")
 	body := `#!/bin/sh
 case "$*" in
   *"Question or instruction"*)
-    echo '{"type":"text_delta","delta":"来自 logoscode 的回答。"}'
+    echo '{"type":"text_delta","delta":"来自 Agent CLI 的回答。"}'
     ;;
   *)
-    echo '{"type":"text_delta","delta":"来自 logoscode 的译文。"}'
+    echo '{"type":"text_delta","delta":"来自 Agent CLI 的译文。"}'
     ;;
 esac
 `
@@ -1133,10 +1133,10 @@ esac
 		t.Fatalf("writing the fake CLI: %v", err)
 	}
 	if err := settingsSvc.Save(app.Config{
-		Engine:    app.EngineLogoscode,
-		Logoscode: app.LogoscodeConfig{Command: script},
+		Engine:   app.EngineAgentCLI,
+		AgentCLI: app.AgentCLIConfig{Command: script, ExtraArgs: "run --format json"},
 	}); err != nil {
-		t.Fatalf("saving logoscode settings: %v", err)
+		t.Fatalf("saving Agent CLI settings: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = settingsSvc.Save(app.Config{
@@ -1177,7 +1177,7 @@ esac
 	clickButton(t, p, "翻译")
 	waitFor(t, p, `(() => {
 		const card = document.querySelector('article[data-lp-kind="translate"]');
-		return !!card && card.innerText.indexOf('来自 logoscode 的译文') >= 0;
+		return !!card && card.innerText.indexOf('来自 Agent CLI 的译文') >= 0;
 	})()`)
 
 	// Ask through the CLI, with the conversation in the prompt.
@@ -1204,7 +1204,7 @@ esac
 	clickButton(t, p, "提交")
 	waitFor(t, p, `(() => {
 		const card = document.querySelector('article[data-lp-kind="ask"]');
-		return !!card && card.innerText.indexOf('来自 logoscode 的回答') >= 0;
+		return !!card && card.innerText.indexOf('来自 Agent CLI 的回答') >= 0;
 	})()`)
 
 	if errs := pageErrors(t, p); errs != "" {

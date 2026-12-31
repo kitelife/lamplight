@@ -73,11 +73,14 @@ macOS 的「文件」「显示」菜单会列出对应命令与快捷键；原�
    - 字段：名称、接口格式、Base URL、API Token、Model
    - 接口格式：**Anthropic（Messages API）** 或 **Grok（Responses API）**；Grok 示例——Base URL `https://api.x.ai/v1`、Model `grok-4.7`、Token 在 [console.x.ai](https://console.x.ai) 生成
    - 支持添加多个服务商，**一键切换**当前生效的 Provider
-4. **logoscode 模式**：改用本地 logoscode CLI 作为引擎，可指定命令路径、模型和额外参数（如 `--attach http://localhost:4096`，会追加到 `logoscode run` 之后）
+4. **Agent CLI 模式**：改用本地 agent CLI 作为引擎（如 claude、codex、gemini），可指定可执行文件路径、模型和命令行参数
+   - 命令行参数支持 `{prompt}` 与 `{model}` 占位符；未写 `{prompt}` 时提示词会追加到参数末尾
+   - 示例：claude 填 `-p {prompt} --model {model}`；codex 填 `exec --model {model} {prompt}`；gemini 填 `-p {prompt} -m {model}`
+   - 支持纯文本输出，也兼容 JSONL 增量输出（如 claude `stream-json`）
 5. **文档阅读**：设置 Markdown、EPUB 文档以及 HTML 阅读模式正文使用的字体、回退字体和字号（12–30px），以及 Markdown / HTML 阅读模式的正文宽度（600–1800px）；修改后已打开的文档会立即跟随变化，PDF 文档不受影响
 6. **阅读助手**：设置内容块默认展开或折叠，以及内容块的正文字体、回退字体和字号
    - 字体列表来自系统已安装字体；正文字体优先，缺失字符（如中文）自动使用回退字体，便于英文和中文分别选字体
-7. **网络代理**：网页抓取支持系统代理 / HTTP / SOCKS5，可配置绕过列表；可以保存多套代理配置，随时切换启用哪一套；「模型代理」开关控制翻译与问答的模型请求是否走启用的代理，关闭后模型请求直连（logoscode 引擎不适用）
+7. **网络代理**：网页抓取支持系统代理 / HTTP / SOCKS5，可配置绕过列表；可以保存多套代理配置，随时切换启用哪一套；「模型代理」开关控制翻译与问答的模型请求是否走启用的代理，关闭后模型请求直连（Agent CLI 引擎不适用）
 
 配置持久化在用户数据目录 `settings.json`。
 

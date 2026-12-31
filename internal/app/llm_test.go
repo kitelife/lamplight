@@ -389,36 +389,36 @@ func TestNormalizeHistory(t *testing.T) {
 	}
 }
 
-// fakeLogoscode writes an executable stand-in for the CLI that prints the
-// given JSONL lines.
-func fakeLogoscode(t *testing.T, lines string) string {
+// fakeCLI writes an executable stand-in for an agent CLI that runs the given
+// shell body.
+func fakeCLI(t *testing.T, name, body string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake CLI is a shell script")
 	}
-	path := filepath.Join(t.TempDir(), "logoscode")
-	script := "#!/bin/sh\n" + lines
+	path := filepath.Join(t.TempDir(), name)
+	script := "#!/bin/sh\n" + body
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("writing the fake CLI: %v", err)
 	}
 	return path
 }
 
-func TestLogoscodeStreamsDeltas(t *testing.T) {
-	bin := fakeLogoscode(t, `echo '{"type":"text","part":{"text":"prompt echo"}}'
+func TestAgentCLIStreamsDeltas(t *testing.T) {
+	bin := fakeCLI(t, "agentcli", `echo '{"type":"text","part":{"text":"prompt echo"}}'
 echo '{"type":"text_delta","delta":"你好"}'
 echo '{"type":"text_delta","delta":"，世界。"}'
 echo '{"type":"text","part":{"text":"你好，世界。"}}'
 echo '{"type":"step_finish","part":{"reason":"stop"}}'
 `)
-	l := newLLM(newTestSettings(Config{Engine: EngineLogoscode, Logoscode: LogoscodeConfig{Command: bin}}))
+	l := newLLM(newTestSettings(Config{Engine: EngineAgentCLI, AgentCLI: AgentCLIConfig{Command: bin}}))
 	var got strings.Builder
-	err := l.logoscode(context.Background(), LogoscodeConfig{Command: bin}, "hi", func(s string) error {
+	err := l.agentCLI(context.Background(), AgentCLIConfig{Command: bin}, "hi", func(s string) error {
 		got.WriteString(s)
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("logoscode: %v", err)
+		t.Fatalf("agent CLI: %v", err)
 	}
 	// Only deltas count: the whole "text" events would duplicate the answer
 	// (and the first one echoes the user's prompt).
@@ -445,18 +445,56 @@ func TestSplitArgs(t *testing.T) {
 	}
 }
 
-func TestLogoscodePassesExtraArgs(t *testing.T) {
-	bin := fakeLogoscode(t, `printf '{"type":"text_delta","delta":"%s"}\n' "$*"
+func TestAgentCLIExpandsPlaceholders(t *testing.T) {
+	bin := fakeCLI(t, "agentcli", `printf '{"type":"text_delta","delta":"%s"}\n' "$*"
 `)
-	l := newLLM(newTestSettings(Config{Engine: EngineLogoscode, Logoscode: LogoscodeConfig{Command: bin}}))
+	l := newLLM(newTestSettings(Config{Engine: EngineAgentCLI, AgentCLI: AgentCLIConfig{Command: bin}}))
 	var got strings.Builder
-	cfg := LogoscodeConfig{Command: bin, ExtraArgs: "--attach http://localhost:4096"}
-	err := l.logoscode(context.Background(), cfg, "hi", func(s string) error {
+	cfg := AgentCLIConfig{Command: bin, Model: "gpt-5", ExtraArgs: "--model {model} -p {prompt}"}
+	err := l.agentCLI(context.Background(), cfg, "hi", func(s string) error {
 		got.WriteString(s)
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("logoscode: %v", err)
+		t.Fatalf("agent CLI: %v", err)
+	}
+	want := "--model gpt-5 -p hi"
+	if got.String() != want {
+		t.Fatalf("args = %q, want %q", got.String(), want)
+	}
+}
+
+func TestAgentCLIAppendsModelFlagWithoutPlaceholder(t *testing.T) {
+	bin := fakeCLI(t, "agentcli", `printf '{"type":"text_delta","delta":"%s"}\n' "$*"
+`)
+	l := newLLM(newTestSettings(Config{Engine: EngineAgentCLI, AgentCLI: AgentCLIConfig{Command: bin}}))
+	var got strings.Builder
+	cfg := AgentCLIConfig{Command: bin, Model: "acme/model", ExtraArgs: "run --format json"}
+	err := l.agentCLI(context.Background(), cfg, "hi", func(s string) error {
+		got.WriteString(s)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("agent CLI: %v", err)
+	}
+	want := "run --format json --model acme/model hi"
+	if got.String() != want {
+		t.Fatalf("args = %q, want %q", got.String(), want)
+	}
+}
+
+func TestAgentCLIAppendsPromptWhenTemplateOmitsIt(t *testing.T) {
+	bin := fakeCLI(t, "agentcli", `printf '{"type":"text_delta","delta":"%s"}\n' "$*"
+`)
+	l := newLLM(newTestSettings(Config{Engine: EngineAgentCLI, AgentCLI: AgentCLIConfig{Command: bin}}))
+	var got strings.Builder
+	cfg := AgentCLIConfig{Command: bin, ExtraArgs: "run --format json --attach http://localhost:4096"}
+	err := l.agentCLI(context.Background(), cfg, "hi", func(s string) error {
+		got.WriteString(s)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("agent CLI: %v", err)
 	}
 	want := "run --format json --attach http://localhost:4096 hi"
 	if got.String() != want {
@@ -464,19 +502,72 @@ func TestLogoscodePassesExtraArgs(t *testing.T) {
 	}
 }
 
-func TestLogoscodeDropsControlCharacters(t *testing.T) {
-	// A PDF text layer can carry U+0000 for a glyph without a Unicode
-	// mapping, and a NUL byte in argv makes exec fail with EINVAL.
-	bin := fakeLogoscode(t, `echo '{"type":"text_delta","delta":"ok"}'
-`)
-	l := newLLM(newTestSettings(Config{Engine: EngineLogoscode, Logoscode: LogoscodeConfig{Command: bin}}))
+func TestAgentCLIPlainTextOutput(t *testing.T) {
+	bin := fakeCLI(t, "agentcli", `printf '第一段\n\n第二段\n'`)
+	l := newLLM(newTestSettings(Config{Engine: EngineAgentCLI, AgentCLI: AgentCLIConfig{Command: bin}}))
 	var got strings.Builder
-	err := l.logoscode(context.Background(), LogoscodeConfig{Command: bin}, "E\x00Q = \u0000α\nnext\tline", func(s string) error {
+	err := l.agentCLI(context.Background(), AgentCLIConfig{Command: bin}, "hi", func(s string) error {
 		got.WriteString(s)
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("logoscode: %v", err)
+		t.Fatalf("agent CLI: %v", err)
+	}
+	if got.String() != "第一段\n\n第二段\n" {
+		t.Fatalf("plain output = %q", got.String())
+	}
+}
+
+func TestAgentCLIStreamJSONDeltas(t *testing.T) {
+	bin := fakeCLI(t, "agentcli", `echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hel"}}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"lo"}}}'
+echo '{"type":"result","result":"Hello"}'
+`)
+	l := newLLM(newTestSettings(Config{Engine: EngineAgentCLI, AgentCLI: AgentCLIConfig{Command: bin}}))
+	var got strings.Builder
+	err := l.agentCLI(context.Background(), AgentCLIConfig{Command: bin}, "hi", func(s string) error {
+		got.WriteString(s)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("agent CLI: %v", err)
+	}
+	// Deltas win over the final result, so the answer is not duplicated.
+	if got.String() != "Hello" {
+		t.Fatalf("deltas = %q", got.String())
+	}
+}
+
+func TestAgentCLIResultFallback(t *testing.T) {
+	bin := fakeCLI(t, "agentcli", `echo '{"type":"result","result":"整段回答"}'
+`)
+	l := newLLM(newTestSettings(Config{Engine: EngineAgentCLI, AgentCLI: AgentCLIConfig{Command: bin}}))
+	var got strings.Builder
+	err := l.agentCLI(context.Background(), AgentCLIConfig{Command: bin}, "hi", func(s string) error {
+		got.WriteString(s)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("agent CLI: %v", err)
+	}
+	if got.String() != "整段回答" {
+		t.Fatalf("result fallback = %q", got.String())
+	}
+}
+
+func TestAgentCLIDropsControlCharacters(t *testing.T) {
+	// A PDF text layer can carry U+0000 for a glyph without a Unicode
+	// mapping, and a NUL byte in argv makes exec fail with EINVAL.
+	bin := fakeCLI(t, "agentcli", `echo '{"type":"text_delta","delta":"ok"}'
+`)
+	l := newLLM(newTestSettings(Config{Engine: EngineAgentCLI, AgentCLI: AgentCLIConfig{Command: bin}}))
+	var got strings.Builder
+	err := l.agentCLI(context.Background(), AgentCLIConfig{Command: bin}, "E\x00Q = \u0000α\nnext\tline", func(s string) error {
+		got.WriteString(s)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("agent CLI: %v", err)
 	}
 	if got.String() != "ok" {
 		t.Fatalf("deltas = %q", got.String())
@@ -491,11 +582,11 @@ func TestStripControlArgs(t *testing.T) {
 	}
 }
 
-func TestLogoscodeErrorEvent(t *testing.T) {
-	bin := fakeLogoscode(t, `echo '{"type":"error","error":{"name":"UnknownError","data":{"message":"Model not found: no-such/model."}}}'
+func TestAgentCLIErrorEvent(t *testing.T) {
+	bin := fakeCLI(t, "agentcli", `echo '{"type":"error","error":{"name":"UnknownError","data":{"message":"Model not found: no-such/model."}}}'
 `)
-	l := newLLM(newTestSettings(Config{Engine: EngineLogoscode, Logoscode: LogoscodeConfig{Command: bin}}))
-	err := l.logoscode(context.Background(), LogoscodeConfig{Command: bin}, "hi", func(string) error { return nil })
+	l := newLLM(newTestSettings(Config{Engine: EngineAgentCLI, AgentCLI: AgentCLIConfig{Command: bin}}))
+	err := l.agentCLI(context.Background(), AgentCLIConfig{Command: bin}, "hi", func(string) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "Model not found") {
 		t.Fatalf("err = %v, want the CLI's message", err)
 	}
@@ -511,31 +602,6 @@ func TestConversationPromptCarriesHistory(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("prompt misses %q: %s", want, got)
 		}
-	}
-}
-
-func TestLogoscodeUsesItsOwnNodeRuntime(t *testing.T) {
-	// A desktop launcher may export NODE. The CLI must not inherit it, or it
-	// rejects the foreign runtime instead of using its embedded Node.
-	t.Setenv("NODE", "/opt/homebrew/bin/node")
-	t.Setenv("NODE_OPTIONS", "--require=/tmp/incompatible.js")
-	bin := fakeLogoscode(t, `if [ -n "$NODE" ]; then
-  echo '{"type":"text_delta","delta":"node-env-present"}'
-else
-  echo '{"type":"text_delta","delta":"node-env-clear"}'
-fi
-`)
-	l := newLLM(newTestSettings(Config{Engine: EngineLogoscode, Logoscode: LogoscodeConfig{Command: bin}}))
-	var got strings.Builder
-	err := l.logoscode(context.Background(), LogoscodeConfig{Command: bin}, "hi", func(s string) error {
-		got.WriteString(s)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("logoscode: %v", err)
-	}
-	if got.String() != "node-env-clear" {
-		t.Fatalf("child env = %q, want NODE unset", got.String())
 	}
 }
 

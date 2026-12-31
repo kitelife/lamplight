@@ -22,8 +22,8 @@ import (
 )
 
 // LLM answers through an Anthropic-compatible message API, a Grok (xAI)
-// Responses API or, when the logoscode engine is selected, the local
-// logoscode CLI.
+// Responses API or, when the Agent CLI engine is selected, a local agent CLI
+// such as claude or codex.
 type LLM struct {
 	settings *Settings
 	client   *http.Client
@@ -116,8 +116,8 @@ func (l *LLM) Ask(ctx context.Context, history []Message, out *mygo.Channel[stri
 	if err != nil {
 		return err
 	}
-	if cfg.Engine == EngineLogoscode {
-		return l.logoscode(ctx, cfg.Logoscode, conversationPrompt(system, msgs), out.Send)
+	if cfg.Engine == EngineAgentCLI {
+		return l.agentCLI(ctx, cfg.AgentCLI, conversationPrompt(system, msgs), out.Send)
 	}
 	p, err := l.settings.active()
 	if err != nil {
@@ -126,7 +126,7 @@ func (l *LLM) Ask(ctx context.Context, history []Message, out *mygo.Channel[stri
 	return providerCompleteMessages(ctx, l.client, p, system, msgs, out.Send)
 }
 
-// conversationPrompt folds an ask conversation into one logoscode message,
+// conversationPrompt folds an ask conversation into one Agent CLI message,
 // since the CLI call is stateless from the app's point of view.
 func conversationPrompt(system string, msgs []Message) string {
 	var b strings.Builder
@@ -172,10 +172,15 @@ func normalizeHistory(history []Message) ([]Message, error) {
 	return msgs, nil
 }
 
-// logoscodeEvent is one JSON line of `logoscode run --format json`.
-type logoscodeEvent struct {
-	Type  string `json:"type"`
-	Delta string `json:"delta"`
+// agentEvent is one JSON line of an agent CLI's structured output. Simple
+// streaming CLIs emit {type:"text_delta",delta:"..."} and {type:"error",...};
+// Claude's stream-json wraps deltas as
+// {type:"stream_event",event:{delta:{type:"text_delta",text:"..."}}}. Plain
+// text output is passed through untouched.
+type agentEvent struct {
+	Type  string          `json:"type"`
+	Delta json.RawMessage `json:"delta"`
+	Event json.RawMessage `json:"event"`
 	Error struct {
 		Name    string `json:"name"`
 		Message string `json:"message"`
@@ -183,46 +188,45 @@ type logoscodeEvent struct {
 			Message string `json:"message"`
 		} `json:"data"`
 	} `json:"error"`
+	Message struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	} `json:"message"`
+	Result  string `json:"result"`
+	IsError bool   `json:"is_error"`
 }
 
-// logoscode runs the CLI with a prompt and hands its streamed text deltas to
-// send. The CLI reports model and tool failures as JSON error events while
-// still exiting successfully, so both channels are checked.
-func (l *LLM) logoscode(ctx context.Context, cfg LogoscodeConfig, prompt string, send func(string) error) error {
+// agentCLI runs the CLI with a prompt and hands its streamed text deltas to
+// send. A CLI may report failures as JSON error events while still exiting
+// successfully, so both channels are checked.
+func (l *LLM) agentCLI(ctx context.Context, cfg AgentCLIConfig, prompt string, send func(string) error) error {
 	// Match the HTTP client's ceiling so a stalled CLI cannot run forever.
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
-	bin, err := resolveLogoscode(cfg.Command)
+	bin, err := resolveAgentCLI(cfg.Command)
 	if err != nil {
 		return err
 	}
-	args := []string{"run", "--format", "json"}
-	// The reader's extra flags go before the prompt, which must stay last.
-	args = append(args, splitArgs(cfg.ExtraArgs)...)
-	if cfg.Model != "" {
-		args = append(args, "-m", cfg.Model)
-	}
-	args = append(args, prompt)
+	args := agentCLIArgs(cfg, prompt)
 
 	cmd := exec.CommandContext(ctx, bin, stripControlArgs(args)...)
 	// A neutral directory keeps the reader's project (AGENTS.md, tools)
 	// from shaping a translation.
 	cmd.Dir = os.TempDir()
-	// A desktop app can inherit NODE from its launcher. The CLI carries its
-	// own Node runtime and rejects a foreign one, so let it pick the embedded
-	// runtime: the same as running `env -u NODE logoscode ...`.
-	cmd.Env = envWithout(os.Environ(), "NODE", "NODE_OPTIONS")
+	cmd.Env = os.Environ()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return fmt.Errorf("启动 logoscode 失败: %w", err)
+		return fmt.Errorf("启动 Agent CLI 失败: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动 logoscode 失败: %w", err)
+		return fmt.Errorf("启动 Agent CLI 失败: %w", err)
 	}
-	scanErr := scanLogoscode(stdout, send)
+	scanErr := scanAgentCLI(stdout, send)
 	if scanErr != nil {
 		_ = cmd.Process.Kill()
 	}
@@ -235,11 +239,46 @@ func (l *LLM) logoscode(ctx context.Context, cfg LogoscodeConfig, prompt string,
 			return ctx.Err()
 		}
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return fmt.Errorf("logoscode 执行失败: %s", msg)
+			if strings.TrimSpace(cfg.ExtraArgs) == "" {
+				return fmt.Errorf("Agent CLI 执行失败: %s（未配置命令行参数，部分 CLI 需要指定非交互模式参数）", msg)
+			}
+			return fmt.Errorf("Agent CLI 执行失败: %s", msg)
 		}
-		return fmt.Errorf("logoscode 执行失败: %w", waitErr)
+		if strings.TrimSpace(cfg.ExtraArgs) == "" {
+			return fmt.Errorf("Agent CLI 执行失败: %w（未配置命令行参数，部分 CLI 需要指定非交互模式参数）", waitErr)
+		}
+		return fmt.Errorf("Agent CLI 执行失败: %w", waitErr)
 	}
 	return nil
+}
+
+// agentCLIArgs expands the configured argument template. {prompt} and
+// {model} are substituted per token; when the template has no {prompt}, the
+// prompt is appended as the last argument, which suits CLIs that take the
+// prompt positionally. A configured model not referenced by {model} is passed
+// with the common --model flag.
+func agentCLIArgs(cfg AgentCLIConfig, prompt string) []string {
+	args := splitArgs(cfg.ExtraArgs)
+	usedPrompt := false
+	usedModel := false
+	for i, arg := range args {
+		if strings.Contains(arg, "{model}") {
+			usedModel = true
+			arg = strings.ReplaceAll(arg, "{model}", cfg.Model)
+		}
+		if strings.Contains(arg, "{prompt}") {
+			usedPrompt = true
+			arg = strings.ReplaceAll(arg, "{prompt}", prompt)
+		}
+		args[i] = arg
+	}
+	if cfg.Model != "" && !usedModel {
+		args = append(args, "--model", cfg.Model)
+	}
+	if !usedPrompt {
+		args = append(args, prompt)
+	}
+	return args
 }
 
 // splitArgs splits the reader's extra CLI flags into arguments the way a
@@ -302,99 +341,140 @@ func stripControlArgs(args []string) []string {
 	return out
 }
 
-// scanLogoscode reads the CLI's JSONL output and forwards text deltas.
-func scanLogoscode(r io.Reader, send func(string) error) error {
+// scanAgentCLI reads the CLI's output and forwards text to send. Recognized
+// JSONL events (text deltas/errors and Claude stream-json deltas) are
+// interpreted; any other non-empty line is passed through as plain text so a
+// plain-output CLI works without a wrapper. Claude's non-streaming result or
+// assistant message is used as a fallback when no deltas arrived.
+func scanAgentCLI(r io.Reader, send func(string) error) error {
 	batch := newDeltaBatcher(send)
 	defer batch.Close()
 
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		var ev logoscodeEvent
-		if json.Unmarshal([]byte(line), &ev) != nil {
-			continue
-		}
-		switch ev.Type {
-		case "text_delta":
-			// "text" events repeat the whole part (and the user's prompt);
-			// only the deltas keep the answer from being duplicated.
-			if ev.Delta != "" {
-				if err := batch.Add(ev.Delta); err != nil {
-					return err
+	reader := bufio.NewReaderSize(r, 64<<10)
+	plain := false
+	sawDelta := false
+	fallback := ""
+	emit := func(text string) error {
+		sawDelta = true
+		return batch.Add(text)
+	}
+	for {
+		raw, readErr := reader.ReadString('\n')
+		if len(raw) > 0 {
+			line := strings.TrimSpace(raw)
+			if line == "" {
+				if plain {
+					if err := batch.Add(raw); err != nil {
+						return err
+					}
+				}
+			} else {
+				ev, ok := parseAgentEvent(line)
+				if !ok {
+					plain = true
+					if err := batch.Add(raw); err != nil {
+						return err
+					}
+				} else {
+					switch ev.Type {
+					case "text_delta":
+						var delta string
+						if json.Unmarshal(ev.Delta, &delta) == nil && delta != "" {
+							if err := emit(delta); err != nil {
+								return err
+							}
+						}
+					case "stream_event":
+						var inner struct {
+							Type  string `json:"type"`
+							Delta struct {
+								Type string `json:"type"`
+								Text string `json:"text"`
+							} `json:"delta"`
+						}
+						if json.Unmarshal(ev.Event, &inner) == nil && inner.Delta.Type == "text_delta" && inner.Delta.Text != "" {
+							if err := emit(inner.Delta.Text); err != nil {
+								return err
+							}
+						}
+					case "error":
+						msg := ev.Error.Data.Message
+						if msg == "" {
+							msg = ev.Error.Message
+						}
+						if msg == "" {
+							msg = ev.Error.Name
+						}
+						if msg == "" {
+							msg = "Agent CLI 返回错误"
+						}
+						_ = batch.Close()
+						return errors.New(msg)
+					case "result":
+						if ev.IsError && ev.Result != "" {
+							_ = batch.Close()
+							return errors.New(ev.Result)
+						}
+						if ev.Result != "" {
+							fallback = ev.Result
+						}
+					case "assistant":
+						var text strings.Builder
+						for _, block := range ev.Message.Content {
+							if block.Type == "text" {
+								text.WriteString(block.Text)
+							}
+						}
+						if text.Len() > 0 {
+							fallback = text.String()
+						}
+					}
 				}
 			}
-		case "error":
-			msg := ev.Error.Data.Message
-			if msg == "" {
-				msg = ev.Error.Message
-			}
-			if msg == "" {
-				msg = ev.Error.Name
-			}
-			if msg == "" {
-				msg = "logoscode 返回错误"
-			}
-			_ = batch.Close()
-			return errors.New(msg)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return fmt.Errorf("读取 Agent CLI 输出失败: %w", readErr)
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("读取 logoscode 输出失败: %w", err)
+	if !plain && !sawDelta && fallback != "" {
+		if err := batch.Add(fallback); err != nil {
+			return err
+		}
 	}
 	return batch.Close()
 }
 
-// envWithout copies env, dropping the named variables.
-func envWithout(env []string, names ...string) []string {
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		name, _, _ := strings.Cut(kv, "=")
-		drop := false
-		for _, n := range names {
-			if strings.EqualFold(name, n) {
-				drop = true
-				break
-			}
-		}
-		if !drop {
-			out = append(out, kv)
-		}
+// parseAgentEvent decodes one JSONL event line. It returns false for anything
+// that is not a JSON object with a type, so it can be treated as plain text.
+func parseAgentEvent(line string) (agentEvent, bool) {
+	var ev agentEvent
+	if json.Unmarshal([]byte(line), &ev) != nil || ev.Type == "" {
+		return agentEvent{}, false
 	}
-	return out
+	return ev, true
 }
 
-// resolveLogoscode finds the CLI: an explicit path, PATH, or the usual
-// install locations a desktop app's PATH may omit.
-func resolveLogoscode(configured string) (string, error) {
-	if configured = strings.TrimSpace(configured); configured != "" {
-		if p, err := exec.LookPath(configured); err == nil {
-			return p, nil
-		}
-		if info, err := os.Stat(configured); err == nil && !info.IsDir() {
-			if abs, err := filepath.Abs(configured); err == nil {
-				return abs, nil
-			}
-			return configured, nil
-		}
-		return "", fmt.Errorf("找不到 logoscode 可执行文件: %s", configured)
+// resolveAgentCLI finds the CLI: an explicit path, or a command looked up on
+// PATH. A desktop app's PATH may omit user install directories, so an
+// absolute path always works.
+func resolveAgentCLI(configured string) (string, error) {
+	configured = strings.TrimSpace(configured)
+	if configured == "" {
+		return "", errors.New("请在设置中填写 Agent CLI 可执行文件路径")
 	}
-	if p, err := exec.LookPath("logoscode"); err == nil {
+	if p, err := exec.LookPath(configured); err == nil {
 		return p, nil
 	}
-	home, _ := os.UserHomeDir()
-	for _, p := range []string{
-		filepath.Join(home, ".local", "bin", "logoscode"),
-		filepath.Join(home, ".logoscode", "bin", "logoscode"),
-	} {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p, nil
+	if info, err := os.Stat(configured); err == nil && !info.IsDir() {
+		if abs, err := filepath.Abs(configured); err == nil {
+			return abs, nil
 		}
+		return configured, nil
 	}
-	return "", errors.New("未找到 logoscode 命令，请在设置中填写可执行文件路径")
+	return "", fmt.Errorf("找不到 Agent CLI 可执行文件: %s", configured)
 }
 
 // completeText sends one system/user prompt through the selected engine.
@@ -403,8 +483,8 @@ func (l *LLM) completeText(ctx context.Context, system, user string, out *mygo.C
 	if err != nil {
 		return err
 	}
-	if cfg.Engine == EngineLogoscode {
-		return l.logoscode(ctx, cfg.Logoscode, system+"\n\n"+user, out.Send)
+	if cfg.Engine == EngineAgentCLI {
+		return l.agentCLI(ctx, cfg.AgentCLI, system+"\n\n"+user, out.Send)
 	}
 	return l.complete(ctx, system, user, out.Send)
 }

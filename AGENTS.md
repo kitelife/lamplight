@@ -31,8 +31,8 @@ internal/app  Go services, bound in main.go with mygo.Bind:
    Docs     fetch/parse documents; hidden-window rendering for JS pages;
             Cloudflare challenge handling; loopback asset server for local
             files, EPUB (unpacked + spine joined) and PDF
-   LLM      Anthropic Messages API, Grok (xAI) Responses API, or the local
-            logoscode CLI; streams deltas
+   LLM      Anthropic Messages API, Grok (xAI) Responses API, or a local
+            agent CLI (claude, codex, gemini, ...); streams deltas
    Settings config persistence + page/model proxy
    Session  SQLite (history.db): tabs, per-document results, history, anthology
    Fonts    system font enumeration

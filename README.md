@@ -79,7 +79,7 @@
 ### 模型自由，数据留在本地
 
 - 支持任意 **Anthropic Messages API** 兼容服务，以及 **Grok**（xAI Responses API）：接口格式、Base URL、Token、Model 自己填
-- 可以配置多个 Provider 一键切换，也可以改用本机的 **logoscode** CLI 作为引擎
+- 可以配置多个 Provider 一键切换，也可以改用本机的 **Agent CLI**（如 claude、codex、gemini）作为引擎
 - 网络代理支持系统 / HTTP / HTTPS / SOCKS5 与绕过列表，可保存多套代理配置随时切换启用；模型请求默认走启用的代理，可关闭改为直连
 - 没有账号体系，没有遥测。设置、会话、渲染缓存都保存在本机；只有在你触发翻译或提问时，选中的文字才会发送给你自己配置的模型服务
 
@@ -109,14 +109,14 @@
 4. **处理整篇正文**：在正文任意位置右键，选择「正文翻译」或「正文问答…」。
 5. **收藏好文章**：右击文档标签 →「收藏」，可顺手加上标签；之后可以在「文选」里按标签筛选或按标题搜索，继续阅读。
 
-第一次使用前，请在设置里配置模型 Provider 或 logoscode。完整说明见 [USAGE.md](USAGE.md)，应用内「帮助 → 使用指南」打开的也是同一份文档。
+第一次使用前，请在设置里配置模型 Provider 或 Agent CLI。完整说明见 [USAGE.md](USAGE.md)，应用内「帮助 → 使用指南」打开的也是同一份文档。
 
 ## 配置大模型
 
 | 模式 | 适合谁 | 需要填写 |
 | --- | --- | --- |
 | **Provider**（默认） | Anthropic 兼容 API 或 Grok（xAI） | 名称、接口格式、Base URL、Token、Model |
-| **logoscode** | 本机已安装 logoscode CLI | 命令路径（留空自动查找）、模型、额外参数 |
+| **Agent CLI** | 本机已安装 agent CLI（claude、codex、gemini 等） | 命令路径、模型、命令行参数（支持 `{prompt}` / `{model}` 占位符） |
 
 接口格式选 **Anthropic（Messages API）** 或 **Grok（Responses API）**。Grok 的配置示例：Base URL `https://api.x.ai/v1`、Model `grok-4.7`，Token 在 [console.x.ai](https://console.x.ai) 生成。Base URL 填到域名、`/v1` 或完整路径（`/v1/messages`、`/v1/responses`）都可以，应用会自动补全。配置保存在 `~/Library/Application Support/青灯伴读/settings.json`。
 

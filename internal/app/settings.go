@@ -43,29 +43,30 @@ func normalizeProtocol(protocol string) string {
 const (
 	// EngineProvider sends Translate and Ask to a configured model service.
 	EngineProvider = "provider"
-	// EngineLogoscode runs the local logoscode CLI instead.
-	EngineLogoscode = "logoscode"
+	// EngineAgentCLI runs a local agent CLI instead, such as claude or
+	// codex.
+	EngineAgentCLI = "agentcli"
 )
 
-// LogoscodeConfig configures the logoscode CLI engine.
-type LogoscodeConfig struct {
-	// Command is the logoscode executable; "" finds it on PATH and in the
-	// usual install locations.
+// AgentCLIConfig configures the local agent CLI engine.
+type AgentCLIConfig struct {
+	// Command is the CLI executable; "" requires the reader to fill one in.
 	Command string `json:"command"`
-	// Model is passed as -m (provider/model); "" lets logoscode choose.
+	// Model fills the {model} placeholder in ExtraArgs; "" leaves it empty.
 	Model string `json:"model"`
-	// ExtraArgs are additional flags for `logoscode run`, before the prompt,
-	// such as "--attach http://localhost:4096".
+	// ExtraArgs are the CLI arguments before the prompt. They may contain
+	// {prompt} and {model}; when {prompt} is absent the prompt is appended as
+	// the last argument.
 	ExtraArgs string `json:"extraArgs"`
 }
 
 // Config is the application configuration.
 type Config struct {
-	// Engine is "provider" or "logoscode"; the two are alternatives.
-	Engine      string          `json:"engine"`
-	Logoscode   LogoscodeConfig `json:"logoscode"`
-	Providers   []Provider      `json:"providers"`
-	ActiveIndex int             `json:"activeIndex"`
+	// Engine is "provider" or "agentcli"; the two are alternatives.
+	Engine      string         `json:"engine"`
+	AgentCLI    AgentCLIConfig `json:"agentCli"`
+	Providers   []Provider     `json:"providers"`
+	ActiveIndex int            `json:"activeIndex"`
 	// Proxy is how the reader's page requests reach the web.
 	Proxy ProxyConfig `json:"proxy"`
 	// Proxies lists the named proxy setups kept on file, so the manual
@@ -310,8 +311,8 @@ func normalizeDocWidth(cfg *Config) {
 
 // normalizeEngine maps an unknown or empty engine to the provider engine.
 func normalizeEngine(engine string) string {
-	if strings.TrimSpace(engine) == EngineLogoscode {
-		return EngineLogoscode
+	if strings.TrimSpace(engine) == EngineAgentCLI {
+		return EngineAgentCLI
 	}
 	return EngineProvider
 }
@@ -369,13 +370,13 @@ func (s *Settings) load() error {
 			s.cfg = defaultConfig()
 		}
 		s.cfg.Engine = normalizeEngine(s.cfg.Engine)
-		s.cfg.Logoscode.Command = strings.TrimSpace(s.cfg.Logoscode.Command)
-		s.cfg.Logoscode.Model = strings.TrimSpace(s.cfg.Logoscode.Model)
-		s.cfg.Logoscode.ExtraArgs = strings.TrimSpace(s.cfg.Logoscode.ExtraArgs)
+		s.cfg.AgentCLI.Command = strings.TrimSpace(s.cfg.AgentCLI.Command)
+		s.cfg.AgentCLI.Model = strings.TrimSpace(s.cfg.AgentCLI.Model)
+		s.cfg.AgentCLI.ExtraArgs = strings.TrimSpace(s.cfg.AgentCLI.ExtraArgs)
 		for i := range s.cfg.Providers {
 			s.cfg.Providers[i].Protocol = normalizeProtocol(s.cfg.Providers[i].Protocol)
 		}
-		// A logoscode-only configuration carries no providers on purpose.
+		// An agent-CLI-only configuration carries no providers on purpose.
 		if s.cfg.Engine == EngineProvider && len(s.cfg.Providers) == 0 {
 			s.cfg = defaultConfig()
 		}
@@ -409,9 +410,9 @@ func (s *Settings) Save(cfg Config) error {
 		return err
 	}
 	cfg.Engine = normalizeEngine(cfg.Engine)
-	cfg.Logoscode.Command = strings.TrimSpace(cfg.Logoscode.Command)
-	cfg.Logoscode.Model = strings.TrimSpace(cfg.Logoscode.Model)
-	cfg.Logoscode.ExtraArgs = strings.TrimSpace(cfg.Logoscode.ExtraArgs)
+	cfg.AgentCLI.Command = strings.TrimSpace(cfg.AgentCLI.Command)
+	cfg.AgentCLI.Model = strings.TrimSpace(cfg.AgentCLI.Model)
+	cfg.AgentCLI.ExtraArgs = strings.TrimSpace(cfg.AgentCLI.ExtraArgs)
 	for i := range cfg.Providers {
 		cfg.Providers[i].Protocol = normalizeProtocol(cfg.Providers[i].Protocol)
 	}

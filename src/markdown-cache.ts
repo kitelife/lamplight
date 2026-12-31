@@ -14,7 +14,7 @@ import { Docs } from "@/mygo";
  *  `node scripts/render-version.mjs --write` so the pipeline hash recorded
  *  beside the script matches; `bun run typecheck` / `bun run build:web`
  *  remind you when the pipeline changed without a bump. */
-const RENDER_VERSION = "19";
+const RENDER_VERSION = "20";
 
 const inApp = isMyGo();
 

@@ -194,3 +194,16 @@ func TestNormalizeTabOrder(t *testing.T) {
 		t.Fatalf("default tab order = %q, want %q", got, TabOrderTime)
 	}
 }
+
+func TestNormalizeEngine(t *testing.T) {
+	for in, want := range map[string]string{
+		"":         EngineProvider,
+		"provider": EngineProvider,
+		"agentcli": EngineAgentCLI,
+		"unknown":  EngineProvider,
+	} {
+		if got := normalizeEngine(in); got != want {
+			t.Fatalf("normalizeEngine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

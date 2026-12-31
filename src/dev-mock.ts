@@ -193,7 +193,7 @@ export async function mockOpenDocument(): Promise<string> {
 export function mockConfig(): Config {
   return {
     engine: "provider",
-    logoscode: { command: "", model: "", extraArgs: "" },
+    agentCli: { command: "", model: "", extraArgs: "" },
     providers: [
       { name: "Mock Provider", baseUrl: "https://mock.local", token: "mock", model: "mock-model", protocol: "anthropic" },
     ],

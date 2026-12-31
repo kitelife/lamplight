@@ -43,7 +43,7 @@ Markdown/EPUB 渲染落盘缓存、pdf.js 懒加载、Graphviz/Mermaid/Prism 动
 
 **改进**
 
-1. Go 端合批：在 `anthropicCompleteMessages` / `scanLogoscode` 的 `send` 外包一层
+1. Go 端合批：在 `anthropicCompleteMessages` / `scanAgentCLI` 的 `send` 外包一层
    40–60ms 或 1–2KB 的 coalescing buffer，再发 bridge。
 2. 前端 rAF 节流：`streamResult` 用 ref 累积待追加文本，`requestAnimationFrame`
    每帧最多 flush 一次（约 30fps），而不是逐 delta `setState`。

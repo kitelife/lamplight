@@ -126,6 +126,33 @@ const RELAY_SRC = `
     e.preventDefault();
     relay("contextmenu", { x: e.clientX, y: e.clientY });
   });
+  // Files dragged in from Finder and dropped on the frame are the app's to
+  // open. Left unhandled, the engine navigates the window to the file's URL
+  // and replaces the reader with its raw source. The app's own drop listener
+  // only sees drops on its document, so the frame cancels the drop here and
+  // hands the files to the parent, which replays it there.
+  function hasFiles(e) {
+    var dt = e.dataTransfer;
+    if (!dt) return false;
+    if (dt.files && dt.files.length) return true;
+    var types = dt.types;
+    if (!types) return false;
+    for (var i = 0; i < types.length; i++) {
+      if (types[i] === "Files") return true;
+    }
+    return false;
+  }
+  document.addEventListener("dragover", function (e) {
+    if (hasFiles(e)) e.preventDefault();
+  }, true);
+  document.addEventListener("drop", function (e) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    var files = [];
+    var list = e.dataTransfer && e.dataTransfer.files;
+    if (list) for (var i = 0; i < list.length; i++) files.push(list[i]);
+    relay("filedrop", { files: files, x: e.clientX, y: e.clientY });
+  }, true);
   document.addEventListener("wheel", function (e) {
     if (!e.ctrlKey) return;
     e.preventDefault();
